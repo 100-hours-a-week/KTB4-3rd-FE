@@ -24,12 +24,15 @@ function toMapPinsQuery(viewport: MapViewport) {
  * - 현재 범위의 응답이 없으면(요청 중, 실패, 범위 미확정) 직전 범위의 응답을 표시하고
  *   `isShowingPreviousRange`를 true로 둔다.
  * - 이전 응답 자체가 없으면(첫 조회) `data`는 undefined다.
+ * - `limit_exceeded` 응답은 핀이 없다는 뜻이 아니라 핀이 너무 많아 목록을 받지 못했다는 뜻이다.
+ *   그래서 현재 범위 응답으로 보지 않고 직전 범위의 핀을 유지하며, `isLimitExceeded`를 true로 둔다.
  */
 export function useMapPinsQuery(viewport: MapViewport | null) {
   const query = viewport ? toMapPinsQuery(viewport) : null;
   const queryResult = useQuery(mapPinsQueries.list(query));
   const [lastResponse, setLastResponse] = useState<MapPinsResponse | undefined>(undefined);
-  const currentRangeResponse = queryResult.data;
+  const isLimitExceeded = queryResult.data?.data.limit_exceeded === true;
+  const currentRangeResponse = isLimitExceeded ? undefined : queryResult.data;
 
   if (currentRangeResponse !== undefined && currentRangeResponse !== lastResponse) {
     setLastResponse(currentRangeResponse);
@@ -38,6 +41,7 @@ export function useMapPinsQuery(viewport: MapViewport | null) {
   return {
     ...queryResult,
     data: currentRangeResponse ?? lastResponse,
+    isLimitExceeded,
     isShowingPreviousRange: currentRangeResponse === undefined && lastResponse !== undefined,
   };
 }

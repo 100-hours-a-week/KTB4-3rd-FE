@@ -190,6 +190,37 @@ describe('useMapPinsQuery', () => {
     await waitFor(() => expect(pinIds(result.current.data)).toEqual([3]));
   });
 
+  it('limit_exceeded 응답이 오면 핀을 비우지 않고 직전 범위 핀을 유지한다', async () => {
+    server.use(
+      http.get('*/map-pins', ({ request }) =>
+        getSwLat(request) === '38' ? limitExceededResponse() : mapPinsResponse([1]),
+      ),
+    );
+    const { result, rerender } = renderMapPinsHook();
+
+    await waitFor(() => expect(pinIds(result.current.data)).toEqual([1]));
+    expect(result.current.isLimitExceeded).toBe(false);
+
+    rerender({ currentViewport: viewportAt(38) });
+    await waitFor(() => expect(result.current.isLimitExceeded).toBe(true));
+    expect(result.current.isFetching).toBe(false);
+    expect(pinIds(result.current.data)).toEqual([1]);
+    expect(result.current.isShowingPreviousRange).toBe(true);
+
+    rerender({ currentViewport: viewport });
+    await waitFor(() => expect(result.current.isLimitExceeded).toBe(false));
+    expect(pinIds(result.current.data)).toEqual([1]);
+  });
+
+  it('첫 조회부터 limit_exceeded이면 표시할 핀 없이 초과 상태만 알린다', async () => {
+    server.use(http.get('*/map-pins', () => limitExceededResponse()));
+    const { result } = renderMapPinsHook();
+
+    await waitFor(() => expect(result.current.isLimitExceeded).toBe(true));
+    expect(result.current.data).toBeUndefined();
+    expect(result.current.isShowingPreviousRange).toBe(false);
+  });
+
   it('캐시된 범위에 돌아오면 그 범위의 캐시를 즉시 보여 주고 백그라운드에서 재검증한다', async () => {
     const gate = createGate();
     let requests = 0;
@@ -253,6 +284,13 @@ function mapPinsResponse(ids: number[]) {
       limit: 500,
       limit_exceeded: false,
     },
+  });
+}
+
+function limitExceededResponse() {
+  return HttpResponse.json({
+    message: '조회에 성공했습니다',
+    data: { items: [], limit: 500, limit_exceeded: true },
   });
 }
 
