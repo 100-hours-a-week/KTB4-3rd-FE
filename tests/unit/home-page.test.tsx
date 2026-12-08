@@ -459,6 +459,23 @@ describe('HomePage', () => {
     expect(screen.getByRole('button', { name: '글 등록하기' })).toBeInTheDocument();
   });
 
+  it('핀 수 제한을 넘으면 지도 확대 안내 Snackbar를 표시한다', async () => {
+    server.use(
+      http.get('*/map-pins', () =>
+        HttpResponse.json({
+          message: '조회에 성공했습니다',
+          data: { items: [], limit: 500, limit_exceeded: true },
+        }),
+      ),
+    );
+
+    renderHomePage();
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      '핀이 너무 많아요. 지도를 확대해 주세요.',
+    );
+  });
+
   it('핀 목록 조회 오류를 재시도 가능한 Snackbar로 표시한다', async () => {
     const user = userEvent.setup();
     let requestCount = 0;

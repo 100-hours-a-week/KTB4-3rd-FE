@@ -92,6 +92,17 @@ export function useHomePageModel() {
   })();
   const selectedDetailIsNotFound = selectedDetailState?.isNotFound ?? false;
 
+  const mapPinsLimitExceeded = mapPinsQuery.isLimitExceeded;
+  const mapPinsUpdatedAt = mapPinsQuery.dataUpdatedAt;
+
+  useEffect(() => {
+    if (!mapPinsLimitExceeded) {
+      return;
+    }
+
+    useSnackbarStore.getState().showSnackbar('핀이 너무 많아요. 지도를 확대해 주세요.', 'default');
+  }, [mapPinsLimitExceeded, mapPinsUpdatedAt]);
+
   useEffect(() => {
     if (!selectedPost || !selectedDetailIsNotFound) {
       return;
@@ -210,6 +221,7 @@ export function useHomePageModel() {
     },
     mapPinsStatus: {
       isFetching: mapPinsQuery.isFetching,
+      isLimitExceeded: mapPinsQuery.isLimitExceeded,
       isShowingPreviousRange: mapPinsQuery.isShowingPreviousRange,
     },
     nearbyPosts: {
