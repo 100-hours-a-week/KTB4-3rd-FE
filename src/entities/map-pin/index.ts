@@ -33,3 +33,8 @@ export {
   type MapPinTile,
   type MapPinTileBounds,
 } from './model/map-pin-tile';
+export {
+  getMapPinTileCacheSeed,
+  type CachedMapPinTile,
+  type MapPinTileCacheLookup,
+} from './model/map-pin-tile-reuse';
