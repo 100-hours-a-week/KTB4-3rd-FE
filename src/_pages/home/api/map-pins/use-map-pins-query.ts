@@ -2,11 +2,16 @@ import { useQueries } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 
 import {
+  getMapPinChildTiles,
   getMapPinTileBounds,
+  getMapPinTileKey,
   getMapPinTilesForBounds,
   isInMapPinTileBounds,
   mapPinsQueries,
   type MapPinItem,
+  type MapPinsResponse,
+  type MapPinTile,
+  type MapPinTileBounds,
 } from '@/entities/map-pin';
 import type { MapViewport } from '@/shared/ui/map';
 
@@ -23,16 +28,13 @@ function getPinKey(pin: Pick<MapPinItem, 'type' | 'id'>) {
   return `${pin.type}-${pin.id}`;
 }
 
-function getViewportTiles(viewport: MapViewport) {
-  return getMapPinTilesForBounds(
-    {
-      sw_lat: viewport.southWest.lat,
-      sw_lng: viewport.southWest.lng,
-      ne_lat: viewport.northEast.lat,
-      ne_lng: viewport.northEast.lng,
-    },
-    viewport.level,
-  );
+function toBounds(viewport: MapViewport): MapPinTileBounds {
+  return {
+    sw_lat: viewport.southWest.lat,
+    sw_lng: viewport.southWest.lng,
+    ne_lat: viewport.northEast.lat,
+    ne_lng: viewport.northEast.lng,
+  };
 }
 
 function getSignature(pins: Map<string, MapPinItem>) {
@@ -42,48 +44,85 @@ function getSignature(pins: Map<string, MapPinItem>) {
     .join('|');
 }
 
+type TileQueryResult = {
+  data?: MapPinsResponse;
+  isError: boolean;
+  isFetching: boolean;
+  refetch: () => Promise<unknown>;
+};
+
+function isLimitExceededResult(result: TileQueryResult | undefined) {
+  return result?.data?.data.limit_exceeded === true;
+}
+
 /**
- * 지도 범위의 핀을 타일 단위로 조회한다 (설계문서 5.1~5.3).
+ * 지도 범위의 핀을 타일 단위로 조회한다 (설계문서 5.1~5.4).
  *
  * - 화면에 걸친 타일마다 따로 조회하고, 타일 좌표가 query key이므로 같은 타일은 캐시를 그대로 쓴다.
  * - 타일 경계 위의 핀은 두 타일에서 모두 올 수 있어 type과 id로 중복을 제거한다.
- * - 아직 응답이 없거나 실패했거나 limit_exceeded인 타일은, 직전에 표시하던 핀 중
- *   그 타일 범위 안의 핀을 계속 보여준다. limit_exceeded는 핀이 없다는 뜻이 아니라
+ * - limit_exceeded 타일은 화면에 걸친 하위 타일(한 단계 아래 줌)로 나눠 다시 조회한다. 분할은 1단계까지만 한다.
+ *   하위 타일에서도 limit_exceeded면 그 영역만 확대 안내 대상(`limitExceededTileKeys`)이 된다.
+ * - 아직 응답이 없거나, 실패했거나, 분할 후에도 limit_exceeded인 영역은 직전에 표시하던 핀 중
+ *   그 영역 안의 핀을 계속 보여준다. limit_exceeded는 핀이 없다는 뜻이 아니라
  *   너무 많아 목록을 받지 못했다는 뜻이기 때문이다.
  * - 카카오 레벨 11 이상에서는 조회하지 않고 직전 핀을 유지하며 `isZoomedOutTooFar`를 true로 둔다.
  */
 export function useMapPinsQuery(viewport: MapViewport | null) {
-  const tiles = useMemo(() => (viewport ? getViewportTiles(viewport) : []), [viewport]);
-  const results = useQueries({ queries: tiles.map((tile) => mapPinsQueries.tile(tile)) });
+  const bounds = useMemo(() => (viewport ? toBounds(viewport) : null), [viewport]);
+  const tiles = useMemo(
+    () => (viewport && bounds ? getMapPinTilesForBounds(bounds, viewport.level) : []),
+    [bounds, viewport],
+  );
+  const tileResults: TileQueryResult[] = useQueries({
+    queries: tiles.map((tile) => mapPinsQueries.tile(tile)),
+  });
+  const splitTiles = tiles.filter((_, index) => isLimitExceededResult(tileResults[index]));
+  const childTiles = bounds ? splitTiles.flatMap((tile) => getMapPinChildTiles(tile, bounds)) : [];
+  const childResults: TileQueryResult[] = useQueries({
+    queries: childTiles.map((tile) => mapPinsQueries.tile(tile)),
+  });
   const [displayed, setDisplayed] = useState<DisplayedPins>(EMPTY_DISPLAYED_PINS);
   const isZoomedOutTooFar = viewport !== null && tiles.length === 0;
 
   const merged = new Map<string, MapPinItem>();
-  let hasPendingTile = false;
+  const limitExceededTileKeys: string[] = [];
+  let hasPendingArea = false;
   let hasResolvedTile = false;
-  let isLimitExceeded = false;
-  let limitExceededUpdatedAt = 0;
 
-  tiles.forEach((tile, index) => {
-    const result = results[index];
+  const showPreviousPinsIn = (tile: MapPinTile) => {
+    hasPendingArea = true;
+    const tileBounds = getMapPinTileBounds(tile);
+    displayed.pins
+      .filter((pin) => isInMapPinTileBounds(pin, tileBounds))
+      .forEach((pin) => merged.set(getPinKey(pin), pin));
+  };
+
+  const mergeTile = (tile: MapPinTile, result: TileQueryResult | undefined) => {
     const data = result?.data?.data;
 
-    if (data && !data.limit_exceeded) {
-      hasResolvedTile = true;
-      data.items.forEach((pin) => merged.set(getPinKey(pin), pin));
+    if (!data || data.limit_exceeded) {
+      showPreviousPinsIn(tile);
       return;
     }
 
-    if (data?.limit_exceeded) {
-      isLimitExceeded = true;
-      limitExceededUpdatedAt = Math.max(limitExceededUpdatedAt, result.dataUpdatedAt);
+    hasResolvedTile = true;
+    data.items.forEach((pin) => merged.set(getPinKey(pin), pin));
+  };
+
+  tiles.forEach((tile, index) => {
+    if (!isLimitExceededResult(tileResults[index])) {
+      mergeTile(tile, tileResults[index]);
+    }
+  });
+
+  childTiles.forEach((tile, index) => {
+    const result = childResults[index];
+
+    if (isLimitExceededResult(result)) {
+      limitExceededTileKeys.push(getMapPinTileKey(tile));
     }
 
-    hasPendingTile = true;
-    const bounds = getMapPinTileBounds(tile);
-    displayed.pins
-      .filter((pin) => isInMapPinTileBounds(pin, bounds))
-      .forEach((pin) => merged.set(getPinKey(pin), pin));
+    mergeTile(tile, result);
   });
 
   let pins = displayed.pins;
@@ -98,22 +137,22 @@ export function useMapPinsQuery(viewport: MapViewport | null) {
     }
   }
 
+  const results = [...tileResults, ...childResults];
+
   return {
     /** 첫 응답 전에는 undefined */
     pins: displayed.loaded || hasResolvedTile ? pins : undefined,
     isError: results.some((result) => result.isError),
     isFetching: results.some((result) => result.isFetching),
-    isLimitExceeded,
-    /** limit_exceeded 응답을 마지막으로 받은 시각. 응답마다 안내를 다시 띄우는 데 쓴다. */
-    limitExceededUpdatedAt,
+    /** 하위 타일로 나눈 뒤에도 핀이 너무 많아 표시하지 못한 영역이 화면에 있는지 */
+    isLimitExceeded: limitExceededTileKeys.length > 0,
+    /** 확대 안내 대상 타일. 값이 바뀔 때(새 영역에 들어갈 때)마다 안내를 다시 띄우는 데 쓴다. */
+    limitExceededKey: limitExceededTileKeys.join(','),
     // 범위가 없거나(현재 위치 갱신 중) 조회하지 않는 레벨이어도 직전 핀을 보여주는 중이다.
-    isShowingPreviousRange: displayed.loaded && (hasPendingTile || tiles.length === 0),
+    isShowingPreviousRange: displayed.loaded && (hasPendingArea || tiles.length === 0),
     isZoomedOutTooFar,
+    /** 실패한 타일만 다시 요청한다. */
     refetch: () =>
-      Promise.all(
-        results
-          .filter((result) => result.isError || result.data?.data.limit_exceeded)
-          .map((result) => result.refetch()),
-      ),
+      Promise.all(results.filter((result) => result.isError).map((result) => result.refetch())),
   };
 }

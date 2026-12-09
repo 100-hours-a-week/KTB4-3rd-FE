@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { useMapPinsQuery } from '@/_pages/home/api/map-pins';
 import {
+  getMapPinChildTiles,
   getMapPinTileBounds,
   getMapPinTileKey,
   getMapPinTilesForBounds,
@@ -50,6 +51,15 @@ function viewportAround(
 }
 
 /** 타일 4개가 만나는 지점(TILE_A의 남동쪽 모서리) */
+function toBounds(viewport: MapViewport) {
+  return {
+    sw_lat: viewport.southWest.lat,
+    sw_lng: viewport.southWest.lng,
+    ne_lat: viewport.northEast.lat,
+    ne_lng: viewport.northEast.lng,
+  };
+}
+
 function cornerOfFourTiles() {
   const bounds = getMapPinTileBounds(TILE_A);
   return { lat: bounds.sw_lat, lng: bounds.ne_lng };
@@ -74,21 +84,21 @@ function limitExceededResponse() {
 }
 
 /** 요청 범위를 타일 키로 바꿔 타일별 응답을 정한다. 요청한 타일 키를 순서대로 기록한다. */
-function mockTileResponses(level: number, handler: TileHandler) {
+function mockTileResponses(handler: TileHandler) {
   const requested: string[] = [];
 
   server.use(
     http.get('*/map-pins', ({ request }) => {
       const params = new URL(request.url).searchParams;
-      const [tile] = getMapPinTilesForBounds(
-        {
-          sw_lat: Number(params.get('sw_lat')),
-          sw_lng: Number(params.get('sw_lng')),
-          ne_lat: Number(params.get('ne_lat')),
-          ne_lng: Number(params.get('ne_lng')),
-        },
-        level,
-      );
+      const bounds = {
+        sw_lat: Number(params.get('sw_lat')),
+        sw_lng: Number(params.get('sw_lng')),
+        ne_lat: Number(params.get('ne_lat')),
+        ne_lng: Number(params.get('ne_lng')),
+      };
+      // 1024px 타일의 경도 폭은 1440 / 2^z도이므로 요청 범위에서 줌을 구한다.
+      const zoom = Math.round(Math.log2(1440 / (bounds.ne_lng - bounds.sw_lng)));
+      const [tile] = getMapPinTilesForBounds(bounds, 20 - zoom);
       const tileKey = getMapPinTileKey(tile);
       requested.push(tileKey);
 
@@ -127,7 +137,7 @@ function pinKeys(pins: MapPinItem[] | undefined) {
 describe('useMapPinsQuery (타일 캐시)', () => {
   it('화면에 걸친 타일마다 타일 범위로 조회하고 결과를 합친다', async () => {
     const tiles = [TILE_A, TILE_B, TILE_C, TILE_D];
-    const requested = mockTileResponses(LEVEL, (tileKey) => {
+    const requested = mockTileResponses((tileKey) => {
       const index = tiles.findIndex((tile) => getMapPinTileKey(tile) === tileKey);
       return pinsResponse([pinIn(tiles[index], index + 1)]);
     });
@@ -145,7 +155,7 @@ describe('useMapPinsQuery (타일 캐시)', () => {
   });
 
   it('같은 타일 안에서 지도를 움직이면 다시 요청하지 않는다', async () => {
-    const requested = mockTileResponses(LEVEL, () => pinsResponse([pinIn(TILE_A, 1)]));
+    const requested = mockTileResponses(() => pinsResponse([pinIn(TILE_A, 1)]));
     const start = center(TILE_A);
     const { result, rerender } = renderMapPinsHook(viewportAround(start));
 
@@ -158,7 +168,7 @@ describe('useMapPinsQuery (타일 캐시)', () => {
   });
 
   it('이미 조회한 타일로 돌아오면 요청 없이 캐시로 바로 표시한다', async () => {
-    const requested = mockTileResponses(LEVEL, (tileKey) =>
+    const requested = mockTileResponses((tileKey) =>
       pinsResponse(tileKey === getMapPinTileKey(TILE_A) ? [pinIn(TILE_A, 1)] : [pinIn(TILE_B, 2)]),
     );
     const { result, rerender } = renderMapPinsHook(viewportAround(center(TILE_A)));
@@ -182,7 +192,7 @@ describe('useMapPinsQuery (타일 캐시)', () => {
       lng: boundary.ne_lng,
     };
     const sameIdOtherType: MapPinItem = { ...pinIn(TILE_B, 7), type: 'COMPANION' };
-    mockTileResponses(LEVEL, (tileKey) =>
+    mockTileResponses((tileKey) =>
       pinsResponse(
         tileKey === getMapPinTileKey(TILE_A) ? [sharedPin] : [sharedPin, sameIdOtherType],
       ),
@@ -198,7 +208,7 @@ describe('useMapPinsQuery (타일 캐시)', () => {
 
   it('첫 조회 중에는 표시할 이전 핀이 없다', async () => {
     const gate = createGate();
-    mockTileResponses(LEVEL, async () => {
+    mockTileResponses(async () => {
       await gate.wait;
       return pinsResponse([pinIn(TILE_A, 1)]);
     });
@@ -218,13 +228,13 @@ describe('useMapPinsQuery (타일 캐시)', () => {
     const insidePin = pinIn(zoomedTile, 1);
     const outsidePin = pinIn(TILE_A, 2);
     const gate = createGate();
-    mockTileResponses(LEVEL, () => pinsResponse([insidePin, outsidePin]));
+    mockTileResponses(() => pinsResponse([insidePin, outsidePin]));
     const { result, rerender } = renderMapPinsHook(viewportAround(center(TILE_A)));
 
     await waitFor(() =>
       expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1', 'COMMUNITY-2']),
     );
-    mockTileResponses(4, async () => {
+    mockTileResponses(async () => {
       await gate.wait;
       return pinsResponse([insidePin, pinIn(zoomedTile, 3)]);
     });
@@ -242,7 +252,7 @@ describe('useMapPinsQuery (타일 캐시)', () => {
   });
 
   it('타일 요청이 실패하면 그 타일 범위의 직전 핀을 유지하고 오류를 알린다', async () => {
-    mockTileResponses(LEVEL, (tileKey) =>
+    mockTileResponses((tileKey) =>
       tileKey === getMapPinTileKey(TILE_B)
         ? HttpResponse.json({ message: '서버 오류' }, { status: 500 })
         : pinsResponse([pinIn(TILE_A, 1)]),
@@ -260,44 +270,78 @@ describe('useMapPinsQuery (타일 캐시)', () => {
     expect(result.current.isShowingPreviousRange).toBe(true);
   });
 
-  it('limit_exceeded 타일은 그 타일 범위의 직전 핀을 유지하고, 캐시로 재사용하지 않는다', async () => {
-    const requested = mockTileResponses(LEVEL, (tileKey) =>
-      tileKey === getMapPinTileKey(TILE_B)
+  it('limit_exceeded 타일은 화면에 걸친 하위 타일로 나눠 다시 조회해 핀을 표시한다', async () => {
+    const parent = getMapPinTilesForBounds(getMapPinTileBounds(TILE_A), 6)[0];
+    const [visibleChild] = getMapPinChildTiles(parent, toBounds(viewportAround(center(TILE_A))));
+    const requested = mockTileResponses((tileKey) =>
+      tileKey === getMapPinTileKey(parent)
         ? limitExceededResponse()
         : pinsResponse([pinIn(TILE_A, 1)]),
     );
-    const { result, rerender } = renderMapPinsHook(viewportAround(center(TILE_A)));
+    const { result } = renderMapPinsHook(viewportAround(center(TILE_A), 6));
 
     await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']));
+    expect(visibleChild).toEqual(TILE_A);
+    expect(requested).toEqual([getMapPinTileKey(parent), getMapPinTileKey(TILE_A)]);
     expect(result.current.isLimitExceeded).toBe(false);
-    rerender({ viewport: viewportAround(center(TILE_B)) });
-
-    await waitFor(() => expect(result.current.isLimitExceeded).toBe(true));
-    expect(result.current.limitExceededUpdatedAt).toBeGreaterThan(0);
-    expect(result.current.isShowingPreviousRange).toBe(true);
-
-    rerender({ viewport: viewportAround(center(TILE_A)) });
-    expect(result.current.isLimitExceeded).toBe(false);
-    expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']);
-    rerender({ viewport: viewportAround(center(TILE_B)) });
-
-    await waitFor(() =>
-      expect(requested.filter((key) => key === getMapPinTileKey(TILE_B))).toHaveLength(2),
-    );
+    expect(result.current.isShowingPreviousRange).toBe(false);
   });
 
-  it('첫 조회부터 limit_exceeded이면 표시할 핀 없이 초과 상태만 알린다', async () => {
-    mockTileResponses(LEVEL, () => limitExceededResponse());
-    const { result } = renderMapPinsHook(viewportAround(center(TILE_A)));
+  it('하위 타일에서도 limit_exceeded면 그 영역만 직전 핀을 유지하고 확대 안내 대상으로 알린다', async () => {
+    const parent = getMapPinTilesForBounds(getMapPinTileBounds(TILE_A), 6)[0];
+    let split = false;
+    mockTileResponses((tileKey) => {
+      if (!split) {
+        return pinsResponse([pinIn(TILE_A, 1), pinIn(TILE_B, 2)]);
+      }
+      if (tileKey === getMapPinTileKey(parent) || tileKey === getMapPinTileKey(TILE_A)) {
+        return limitExceededResponse();
+      }
+      return pinsResponse([pinIn(TILE_B, 3)]);
+    });
+    const { result, rerender, queryClient } = renderMapPinsHook(
+      viewportAround(cornerOfFourTiles(), 6),
+    );
+
+    await waitFor(() =>
+      expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1', 'COMMUNITY-2']),
+    );
+    split = true;
+    queryClient.clear();
+    rerender({ viewport: viewportAround(cornerOfFourTiles(), 6, 0.0011) });
 
     await waitFor(() => expect(result.current.isLimitExceeded).toBe(true));
-    expect(result.current.pins).toBeUndefined();
-    expect(result.current.isShowingPreviousRange).toBe(false);
+    await waitFor(() =>
+      expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1', 'COMMUNITY-3']),
+    );
+    expect(result.current.limitExceededKey).toBe(getMapPinTileKey(TILE_A));
+    expect(result.current.isShowingPreviousRange).toBe(true);
+  });
+
+  it('분할한 영역으로 다시 돌아오면 상위·하위 타일 모두 요청 없이 캐시를 쓴다', async () => {
+    const parent = getMapPinTilesForBounds(getMapPinTileBounds(TILE_A), 6)[0];
+    const elsewhere = { ...center(TILE_A), lat: center(TILE_A).lat + 1 };
+    const requested = mockTileResponses((tileKey) =>
+      tileKey === getMapPinTileKey(parent)
+        ? limitExceededResponse()
+        : pinsResponse([pinIn(TILE_A, 1)]),
+    );
+    const { result, rerender } = renderMapPinsHook(viewportAround(center(TILE_A), 6));
+
+    await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']));
+    rerender({ viewport: viewportAround(elsewhere, 6) });
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    const requestCount = requested.length;
+    rerender({ viewport: viewportAround(center(TILE_A), 6) });
+
+    expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']);
+    expect(result.current.isFetching).toBe(false);
+    expect(requested).toHaveLength(requestCount);
   });
 
   it('캐시가 무효화되면 캐시된 핀을 보여 준 채 다시 요청해 교체한다', async () => {
     let version = 1;
-    const requested = mockTileResponses(LEVEL, () => pinsResponse([pinIn(TILE_A, version)]));
+    const requested = mockTileResponses(() => pinsResponse([pinIn(TILE_A, version)]));
     const { result, queryClient } = renderMapPinsHook(viewportAround(center(TILE_A)));
 
     await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']));
@@ -310,7 +354,7 @@ describe('useMapPinsQuery (타일 캐시)', () => {
   });
 
   it('카카오 레벨 11 이상에서는 요청하지 않고 직전 핀을 유지한다', async () => {
-    const requested = mockTileResponses(LEVEL, () => pinsResponse([pinIn(TILE_A, 1)]));
+    const requested = mockTileResponses(() => pinsResponse([pinIn(TILE_A, 1)]));
     const { result, rerender } = renderMapPinsHook(viewportAround(center(TILE_A)));
 
     await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']));
@@ -323,7 +367,7 @@ describe('useMapPinsQuery (타일 캐시)', () => {
   });
 
   it('현재 위치 갱신으로 범위가 비어 있는 동안에도 직전 핀을 유지한다', async () => {
-    mockTileResponses(LEVEL, () => pinsResponse([pinIn(TILE_A, 1)]));
+    mockTileResponses(() => pinsResponse([pinIn(TILE_A, 1)]));
     const { result, rerender } = renderMapPinsHook(viewportAround(center(TILE_A)));
 
     await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']));

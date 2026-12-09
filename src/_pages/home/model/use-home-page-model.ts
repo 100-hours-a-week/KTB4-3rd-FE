@@ -93,7 +93,7 @@ export function useHomePageModel() {
   const selectedDetailIsNotFound = selectedDetailState?.isNotFound ?? false;
 
   const mapPinsLimitExceeded = mapPinsQuery.isLimitExceeded;
-  const mapPinsLimitExceededAt = mapPinsQuery.limitExceededUpdatedAt;
+  const mapPinsLimitExceededKey = mapPinsQuery.limitExceededKey;
   const mapPinsZoomedOutTooFar = mapPinsQuery.isZoomedOutTooFar;
 
   useEffect(() => {
@@ -102,7 +102,7 @@ export function useHomePageModel() {
     }
 
     useSnackbarStore.getState().showSnackbar('핀이 너무 많아요. 지도를 확대해 주세요.', 'default');
-  }, [mapPinsLimitExceeded, mapPinsLimitExceededAt]);
+  }, [mapPinsLimitExceeded, mapPinsLimitExceededKey]);
 
   useEffect(() => {
     if (!mapPinsZoomedOutTooFar) {
