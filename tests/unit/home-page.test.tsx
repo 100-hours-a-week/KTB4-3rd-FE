@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LoginRequiredProvider, SnackbarProvider } from '@/_app/providers';
 import { HomePage } from '@/_pages/home';
 import { useAuthStore } from '@/entities/auth';
+import { getMapPinTileBounds, getMapPinTilesForBounds } from '@/entities/map-pin';
 import { MOCK_ACCESS_TOKEN } from '@/shared/api/mocks/mock-utils';
 import { server } from '@/shared/api/mocks/server';
 import { useSnackbarStore } from '@/shared/model/stores/snackbar-store';
@@ -84,7 +85,9 @@ vi.mock('@/shared/ui/map', () => ({
 
       useEffect(() => {
         onUserLocationChange?.({ lat: 37.3945, lng: 127.1112 });
+        // 레벨 9(타일 줌 11)에서 기본 mock 핀 두 개가 모두 들어가는 타일 1개 범위
         onViewportChange?.({
+          level: 9,
           northEast: { lat: 37.6, lng: 127.2 },
           northWest: { lat: 37.6, lng: 127 },
           southEast: { lat: 37.3, lng: 127.2 },
@@ -268,24 +271,37 @@ describe('HomePage', () => {
     expect(screen.getByTestId('map-marker-COMMUNITY-88')).toBeInTheDocument();
   });
 
-  it('새 지도 범위의 핀을 조회하는 동안 Map에 전달하는 마커를 비우지 않는다', async () => {
-    let releaseNextRange!: () => void;
-    const nextRange = new Promise<void>((resolve) => {
-      releaseNextRange = resolve;
+  it('새 타일의 핀을 조회하는 동안 Map에 전달하는 마커를 비우지 않는다', async () => {
+    const [homeTile] = getMapPinTilesForBounds(
+      { sw_lat: 37.3, sw_lng: 127, ne_lat: 37.6, ne_lng: 127.2 },
+      9,
+    );
+    const eastEdge = getMapPinTileBounds(homeTile).ne_lng;
+    // 기존 타일과 동쪽 타일에 걸친 화면
+    const nextViewport: MapViewport = {
+      level: 9,
+      northEast: { lat: 37.6, lng: eastEdge + 0.05 },
+      northWest: { lat: 37.6, lng: eastEdge - 0.05 },
+      southEast: { lat: 37.3, lng: eastEdge + 0.05 },
+      southWest: { lat: 37.3, lng: eastEdge - 0.05 },
+    };
+    let releaseEastTile!: () => void;
+    const eastTile = new Promise<void>((resolve) => {
+      releaseEastTile = resolve;
     });
 
     server.use(
       http.get('*/map-pins', async ({ request }) => {
-        const isNextRange = new URL(request.url).searchParams.get('sw_lat') === '37.31';
-        if (isNextRange) {
-          await nextRange;
+        const isEastTile = Number(new URL(request.url).searchParams.get('sw_lng')) >= eastEdge;
+        if (isEastTile) {
+          await eastTile;
         }
 
         return HttpResponse.json({
           message: '조회에 성공했습니다',
           data: {
-            items: isNextRange
-              ? [{ type: 'COMMUNITY', id: 2, lat: 37.4, lng: 127.1 }]
+            items: isEastTile
+              ? [{ type: 'COMMUNITY', id: 2, lat: 37.45, lng: eastEdge + 0.02 }]
               : [{ type: 'COMMUNITY', id: 1, lat: 37.4, lng: 127.1 }],
             limit: 500,
             limit_exceeded: false,
@@ -299,12 +315,7 @@ describe('HomePage', () => {
     const firstShownIndex = mapHarness.markerCounts.findIndex((count) => count > 0);
 
     act(() => {
-      mapHarness.onViewportChange?.({
-        northEast: { lat: 37.61, lng: 127.2 },
-        northWest: { lat: 37.61, lng: 127 },
-        southEast: { lat: 37.31, lng: 127.2 },
-        southWest: { lat: 37.31, lng: 127 },
-      });
+      mapHarness.onViewportChange?.(nextViewport);
     });
 
     expect(screen.getByTestId('map-marker-COMMUNITY-1')).toBeInTheDocument();
@@ -317,17 +328,12 @@ describe('HomePage', () => {
     expect(screen.getByTestId('map-marker-COMMUNITY-1')).toBeInTheDocument();
 
     act(() => {
-      mapHarness.onViewportChange?.({
-        northEast: { lat: 37.61, lng: 127.2 },
-        northWest: { lat: 37.61, lng: 127 },
-        southEast: { lat: 37.31, lng: 127.2 },
-        southWest: { lat: 37.31, lng: 127 },
-      });
+      mapHarness.onViewportChange?.(nextViewport);
     });
-    releaseNextRange();
+    releaseEastTile();
 
     expect(await screen.findByTestId('map-marker-COMMUNITY-2')).toBeInTheDocument();
-    expect(screen.queryByTestId('map-marker-COMMUNITY-1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('map-marker-COMMUNITY-1')).toBeInTheDocument();
     expect(screen.getByRole('main')).toHaveAttribute('data-map-pins-range', 'current');
     expect(mapHarness.markerCounts.slice(firstShownIndex)).not.toContain(0);
   });
@@ -474,6 +480,26 @@ describe('HomePage', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(
       '핀이 너무 많아요. 지도를 확대해 주세요.',
     );
+  });
+
+  it('핀을 조회하지 않는 레벨까지 줌아웃하면 확대 안내를 표시한다', async () => {
+    renderHomePage();
+    expect(await screen.findByTestId('map-marker-COMMUNITY-88')).toBeInTheDocument();
+
+    act(() => {
+      mapHarness.onViewportChange?.({
+        level: 11,
+        northEast: { lat: 38, lng: 127.6 },
+        northWest: { lat: 38, lng: 126.6 },
+        southEast: { lat: 37, lng: 127.6 },
+        southWest: { lat: 37, lng: 126.6 },
+      });
+    });
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      '지도를 확대하면 핀을 볼 수 있어요.',
+    );
+    expect(screen.getByTestId('map-marker-COMMUNITY-88')).toBeInTheDocument();
   });
 
   it('핀 목록 조회 오류를 재시도 가능한 Snackbar로 표시한다', async () => {

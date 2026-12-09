@@ -2,288 +2,67 @@ import { renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { type ReactNode } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { useMapPinsQuery } from '@/_pages/home/api/map-pins';
+import {
+  getMapPinTileBounds,
+  getMapPinTileKey,
+  getMapPinTilesForBounds,
+  mapPinsQueries,
+  type MapPinItem,
+  type MapPinTile,
+} from '@/entities/map-pin';
 import { server } from '@/shared/api/mocks/server';
-import type { MapPinsResponse } from '@/entities/map-pin';
 import type { MapViewport } from '@/shared/ui/map';
 
-const viewport: MapViewport = {
-  northEast: { lat: 37.6, lng: 127.2 },
-  northWest: { lat: 37.6, lng: 127 },
-  southEast: { lat: 37.3, lng: 127.2 },
-  southWest: { lat: 37.3, lng: 127 },
-};
+const LEVEL = 5;
+/** 레벨 5(Mercator 줌 15)에서 강남역이 들어 있는 타일과 그 이웃 */
+const TILE_A: MapPinTile = { z: 15, x: 6986, y: 3174 };
+const TILE_B: MapPinTile = { z: 15, x: 6987, y: 3174 };
+const TILE_C: MapPinTile = { z: 15, x: 6986, y: 3175 };
+const TILE_D: MapPinTile = { z: 15, x: 6987, y: 3175 };
 
-function createWrapper() {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false },
-    },
-  });
+type TileHandler = (tileKey: string) => Response | Promise<Response>;
 
-  return function QueryWrapper({ children }: { children: ReactNode }) {
-    return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+function center(tile: MapPinTile) {
+  const bounds = getMapPinTileBounds(tile);
+  return { lat: (bounds.sw_lat + bounds.ne_lat) / 2, lng: (bounds.sw_lng + bounds.ne_lng) / 2 };
+}
+
+function viewportAround(
+  point: { lat: number; lng: number },
+  level = LEVEL,
+  span = 0.001,
+): MapViewport {
+  const north = point.lat + span / 2;
+  const south = point.lat - span / 2;
+  const east = point.lng + span / 2;
+  const west = point.lng - span / 2;
+
+  return {
+    level,
+    northEast: { lat: north, lng: east },
+    northWest: { lat: north, lng: west },
+    southEast: { lat: south, lng: east },
+    southWest: { lat: south, lng: west },
   };
 }
 
-describe('useMapPinsQuery', () => {
-  it('사용자 위치가 없어도 지도 영역이 있으면 핀을 조회한다', async () => {
-    const requestedViewport =
-      vi.fn<
-        (request: {
-          ne_lat: string | null;
-          ne_lng: string | null;
-          sw_lat: string | null;
-          sw_lng: string | null;
-        }) => void
-      >();
-
-    server.use(
-      http.get('*/map-pins', ({ request }) => {
-        const searchParams = new URL(request.url).searchParams;
-        requestedViewport({
-          ne_lat: searchParams.get('ne_lat'),
-          ne_lng: searchParams.get('ne_lng'),
-          sw_lat: searchParams.get('sw_lat'),
-          sw_lng: searchParams.get('sw_lng'),
-        });
-
-        return HttpResponse.json({
-          message: '조회에 성공했습니다',
-          data: {
-            items: [{ type: 'COMMUNITY', id: 88, lat: 37.5123, lng: 127.041 }],
-            limit: 500,
-            limit_exceeded: false,
-          },
-        });
-      }),
-    );
-
-    const { result } = renderHook(() => useMapPinsQuery(viewport), {
-      wrapper: createWrapper(),
-    });
-
-    await waitFor(() => expect(result.current.data).toBeDefined());
-
-    expect(requestedViewport).toHaveBeenCalledWith({
-      ne_lat: String(viewport.northEast.lat),
-      ne_lng: String(viewport.northEast.lng),
-      sw_lat: String(viewport.southWest.lat),
-      sw_lng: String(viewport.southWest.lng),
-    });
-    expect(result.current.data?.data.items).toEqual([
-      { type: 'COMMUNITY', id: 88, lat: 37.5123, lng: 127.041 },
-    ]);
-  });
-
-  it('첫 조회 중에는 표시할 이전 응답이 없다', async () => {
-    let release!: () => void;
-    const blocked = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    server.use(
-      http.get('*/map-pins', async () => {
-        await blocked;
-        return mapPinsResponse([1]);
-      }),
-    );
-
-    const { result } = renderHook(() => useMapPinsQuery(viewport), { wrapper: createWrapper() });
-
-    expect(result.current.data).toBeUndefined();
-    expect(result.current.isShowingPreviousRange).toBe(false);
-    expect(result.current.isFetching).toBe(true);
-
-    release();
-    await waitFor(() => expect(pinIds(result.current.data)).toEqual([1]));
-  });
-
-  it('새 범위 요청이 진행되는 동안 직전 범위 핀을 유지하고, 응답이 오면 교체한다', async () => {
-    const gate = createGate();
-    server.use(
-      http.get('*/map-pins', async ({ request }) => {
-        if (getSwLat(request) === '38') {
-          await gate.wait;
-          return mapPinsResponse([2]);
-        }
-        return mapPinsResponse([1]);
-      }),
-    );
-    const { result, rerender } = renderMapPinsHook();
-
-    await waitFor(() => expect(pinIds(result.current.data)).toEqual([1]));
-    const renderedIds: number[][] = [];
-    rerender({ currentViewport: viewportAt(38) });
-    renderedIds.push(pinIds(result.current.data));
-
-    await waitFor(() => expect(result.current.isFetching).toBe(true));
-    expect(pinIds(result.current.data)).toEqual([1]);
-    expect(result.current.isShowingPreviousRange).toBe(true);
-
-    gate.open();
-    await waitFor(() => expect(pinIds(result.current.data)).toEqual([2]));
-    expect(result.current.isShowingPreviousRange).toBe(false);
-    expect(renderedIds).not.toContainEqual([]);
-  });
-
-  it('현재 위치 갱신으로 범위가 비어 있는 동안에도 직전 핀을 유지한다', async () => {
-    server.use(http.get('*/map-pins', () => mapPinsResponse([1])));
-    const { result, rerender } = renderMapPinsHook();
-
-    await waitFor(() => expect(pinIds(result.current.data)).toEqual([1]));
-    rerender({ currentViewport: null });
-
-    expect(pinIds(result.current.data)).toEqual([1]);
-    expect(result.current.isShowingPreviousRange).toBe(true);
-    expect(result.current.isFetching).toBe(false);
-  });
-
-  it('새 범위 요청이 실패하면 직전 핀을 유지하고 오류를 알린다', async () => {
-    server.use(
-      http.get('*/map-pins', ({ request }) =>
-        getSwLat(request) === '38'
-          ? HttpResponse.json({ message: '서버 오류' }, { status: 500 })
-          : mapPinsResponse([1]),
-      ),
-    );
-    const { result, rerender } = renderMapPinsHook();
-
-    await waitFor(() => expect(pinIds(result.current.data)).toEqual([1]));
-    rerender({ currentViewport: viewportAt(38) });
-
-    await waitFor(() => expect(result.current.isError).toBe(true));
-    expect(pinIds(result.current.data)).toEqual([1]);
-    expect(result.current.isShowingPreviousRange).toBe(true);
-  });
-
-  it('요청이 성공해 빈 응답이 오면 핀을 비우고, 다음 범위 요청 중에도 다른 범위의 핀을 되살리지 않는다', async () => {
-    const gate = createGate();
-    server.use(
-      http.get('*/map-pins', async ({ request }) => {
-        const swLat = getSwLat(request);
-        if (swLat === '38') {
-          return mapPinsResponse([]);
-        }
-        if (swLat === '39') {
-          await gate.wait;
-          return mapPinsResponse([3]);
-        }
-        return mapPinsResponse([1]);
-      }),
-    );
-    const { result, rerender } = renderMapPinsHook();
-
-    await waitFor(() => expect(pinIds(result.current.data)).toEqual([1]));
-    rerender({ currentViewport: viewportAt(38) });
-    await waitFor(() => expect(result.current.isFetching).toBe(false));
-    expect(pinIds(result.current.data)).toEqual([]);
-    expect(result.current.isShowingPreviousRange).toBe(false);
-
-    rerender({ currentViewport: viewportAt(39) });
-    await waitFor(() => expect(result.current.isFetching).toBe(true));
-    expect(pinIds(result.current.data)).toEqual([]);
-    expect(result.current.isShowingPreviousRange).toBe(true);
-
-    gate.open();
-    await waitFor(() => expect(pinIds(result.current.data)).toEqual([3]));
-  });
-
-  it('limit_exceeded 응답이 오면 핀을 비우지 않고 직전 범위 핀을 유지한다', async () => {
-    server.use(
-      http.get('*/map-pins', ({ request }) =>
-        getSwLat(request) === '38' ? limitExceededResponse() : mapPinsResponse([1]),
-      ),
-    );
-    const { result, rerender } = renderMapPinsHook();
-
-    await waitFor(() => expect(pinIds(result.current.data)).toEqual([1]));
-    expect(result.current.isLimitExceeded).toBe(false);
-
-    rerender({ currentViewport: viewportAt(38) });
-    await waitFor(() => expect(result.current.isLimitExceeded).toBe(true));
-    expect(result.current.isFetching).toBe(false);
-    expect(pinIds(result.current.data)).toEqual([1]);
-    expect(result.current.isShowingPreviousRange).toBe(true);
-
-    rerender({ currentViewport: viewport });
-    await waitFor(() => expect(result.current.isLimitExceeded).toBe(false));
-    expect(pinIds(result.current.data)).toEqual([1]);
-  });
-
-  it('첫 조회부터 limit_exceeded이면 표시할 핀 없이 초과 상태만 알린다', async () => {
-    server.use(http.get('*/map-pins', () => limitExceededResponse()));
-    const { result } = renderMapPinsHook();
-
-    await waitFor(() => expect(result.current.isLimitExceeded).toBe(true));
-    expect(result.current.data).toBeUndefined();
-    expect(result.current.isShowingPreviousRange).toBe(false);
-  });
-
-  it('캐시된 범위에 돌아오면 그 범위의 캐시를 즉시 보여 주고 백그라운드에서 재검증한다', async () => {
-    const gate = createGate();
-    let requests = 0;
-    server.use(
-      http.get('*/map-pins', async () => {
-        requests += 1;
-        const requestNumber = requests;
-        if (requestNumber === 2) {
-          await gate.wait;
-        }
-        return mapPinsResponse([requestNumber]);
-      }),
-    );
-    const { result, rerender } = renderMapPinsHook();
-
-    await waitFor(() => expect(pinIds(result.current.data)).toEqual([1]));
-    rerender({ currentViewport: null });
-    rerender({ currentViewport: viewport });
-    await waitFor(() => expect(requests).toBe(2));
-    expect(pinIds(result.current.data)).toEqual([1]);
-    expect(result.current.isFetching).toBe(true);
-    expect(result.current.isShowingPreviousRange).toBe(false);
-
-    gate.open();
-    await waitFor(() => expect(pinIds(result.current.data)).toEqual([2]));
-  });
-
-  it('같은 범위의 재조회가 실패해도 기존 핀과 오류를 유지한다', async () => {
-    let requests = 0;
-    server.use(
-      http.get('*/map-pins', () => {
-        requests += 1;
-        return requests > 1
-          ? HttpResponse.json({ message: '서버 오류' }, { status: 500 })
-          : mapPinsResponse([1]);
-      }),
-    );
-    const { result } = renderHook(() => useMapPinsQuery(viewport), { wrapper: createWrapper() });
-
-    await waitFor(() => expect(pinIds(result.current.data)).toEqual([1]));
-    await result.current.refetch();
-    await waitFor(() => expect(result.current.isError).toBe(true));
-    expect(pinIds(result.current.data)).toEqual([1]);
-    expect(result.current.isShowingPreviousRange).toBe(false);
-  });
-});
-
-function viewportAt(swLat: number): MapViewport {
-  return { ...viewport, southWest: { ...viewport.southWest, lat: swLat } };
+/** 타일 4개가 만나는 지점(TILE_A의 남동쪽 모서리) */
+function cornerOfFourTiles() {
+  const bounds = getMapPinTileBounds(TILE_A);
+  return { lat: bounds.sw_lat, lng: bounds.ne_lng };
 }
 
-function getSwLat(request: Request) {
-  return new URL(request.url).searchParams.get('sw_lat');
+function pinIn(tile: MapPinTile, id: number, type: MapPinItem['type'] = 'COMMUNITY'): MapPinItem {
+  return { type, id, ...center(tile) };
 }
 
-function mapPinsResponse(ids: number[]) {
+function pinsResponse(items: MapPinItem[]) {
   return HttpResponse.json({
     message: '조회에 성공했습니다',
-    data: {
-      items: ids.map((id) => ({ type: 'COMMUNITY', id, lat: 37.5, lng: 127 })),
-      limit: 500,
-      limit_exceeded: false,
-    },
+    data: { items, limit: 500, limit_exceeded: false },
   });
 }
 
@@ -294,8 +73,30 @@ function limitExceededResponse() {
   });
 }
 
-function pinIds(data: MapPinsResponse | undefined) {
-  return data?.data.items.map((item) => item.id) ?? [];
+/** 요청 범위를 타일 키로 바꿔 타일별 응답을 정한다. 요청한 타일 키를 순서대로 기록한다. */
+function mockTileResponses(level: number, handler: TileHandler) {
+  const requested: string[] = [];
+
+  server.use(
+    http.get('*/map-pins', ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      const [tile] = getMapPinTilesForBounds(
+        {
+          sw_lat: Number(params.get('sw_lat')),
+          sw_lng: Number(params.get('sw_lng')),
+          ne_lat: Number(params.get('ne_lat')),
+          ne_lng: Number(params.get('ne_lng')),
+        },
+        level,
+      );
+      const tileKey = getMapPinTileKey(tile);
+      requested.push(tileKey);
+
+      return handler(tileKey);
+    }),
+  );
+
+  return requested;
 }
 
 function createGate() {
@@ -306,13 +107,231 @@ function createGate() {
   return { open, wait };
 }
 
-function renderMapPinsHook() {
-  return renderHook(
-    ({ currentViewport }: { currentViewport: MapViewport | null }) =>
-      useMapPinsQuery(currentViewport),
-    {
-      initialProps: { currentViewport: viewport as MapViewport | null },
-      wrapper: createWrapper(),
-    },
+function renderMapPinsHook(initialViewport: MapViewport | null) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
+  const rendered = renderHook(
+    ({ viewport }: { viewport: MapViewport | null }) => useMapPinsQuery(viewport),
+    { initialProps: { viewport: initialViewport }, wrapper },
+  );
+
+  return { ...rendered, queryClient };
 }
+
+function pinKeys(pins: MapPinItem[] | undefined) {
+  return (pins ?? []).map((pin) => `${pin.type}-${pin.id}`).sort();
+}
+
+describe('useMapPinsQuery (타일 캐시)', () => {
+  it('화면에 걸친 타일마다 타일 범위로 조회하고 결과를 합친다', async () => {
+    const tiles = [TILE_A, TILE_B, TILE_C, TILE_D];
+    const requested = mockTileResponses(LEVEL, (tileKey) => {
+      const index = tiles.findIndex((tile) => getMapPinTileKey(tile) === tileKey);
+      return pinsResponse([pinIn(tiles[index], index + 1)]);
+    });
+    const { result } = renderMapPinsHook(viewportAround(cornerOfFourTiles()));
+
+    await waitFor(() =>
+      expect(pinKeys(result.current.pins)).toEqual([
+        'COMMUNITY-1',
+        'COMMUNITY-2',
+        'COMMUNITY-3',
+        'COMMUNITY-4',
+      ]),
+    );
+    expect([...requested].sort()).toEqual(tiles.map(getMapPinTileKey).sort());
+  });
+
+  it('같은 타일 안에서 지도를 움직이면 다시 요청하지 않는다', async () => {
+    const requested = mockTileResponses(LEVEL, () => pinsResponse([pinIn(TILE_A, 1)]));
+    const start = center(TILE_A);
+    const { result, rerender } = renderMapPinsHook(viewportAround(start));
+
+    await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']));
+    rerender({ viewport: viewportAround({ lat: start.lat + 0.001, lng: start.lng - 0.001 }) });
+
+    expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']);
+    expect(result.current.isFetching).toBe(false);
+    expect(requested).toEqual([getMapPinTileKey(TILE_A)]);
+  });
+
+  it('이미 조회한 타일로 돌아오면 요청 없이 캐시로 바로 표시한다', async () => {
+    const requested = mockTileResponses(LEVEL, (tileKey) =>
+      pinsResponse(tileKey === getMapPinTileKey(TILE_A) ? [pinIn(TILE_A, 1)] : [pinIn(TILE_B, 2)]),
+    );
+    const { result, rerender } = renderMapPinsHook(viewportAround(center(TILE_A)));
+
+    await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']));
+    rerender({ viewport: viewportAround(center(TILE_B)) });
+    await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-2']));
+    rerender({ viewport: viewportAround(center(TILE_A)) });
+
+    expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']);
+    expect(result.current.isShowingPreviousRange).toBe(false);
+    expect(requested).toEqual([getMapPinTileKey(TILE_A), getMapPinTileKey(TILE_B)]);
+  });
+
+  it('타일 경계 위의 핀은 type과 id로 중복을 제거하고, type이 다르면 둘 다 유지한다', async () => {
+    const boundary = getMapPinTileBounds(TILE_A);
+    const sharedPin: MapPinItem = {
+      type: 'COMMUNITY',
+      id: 7,
+      lat: center(TILE_A).lat,
+      lng: boundary.ne_lng,
+    };
+    const sameIdOtherType: MapPinItem = { ...pinIn(TILE_B, 7), type: 'COMPANION' };
+    mockTileResponses(LEVEL, (tileKey) =>
+      pinsResponse(
+        tileKey === getMapPinTileKey(TILE_A) ? [sharedPin] : [sharedPin, sameIdOtherType],
+      ),
+    );
+    const { result } = renderMapPinsHook(
+      viewportAround({ lat: center(TILE_A).lat, lng: boundary.ne_lng }),
+    );
+
+    await waitFor(() =>
+      expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-7', 'COMPANION-7']),
+    );
+  });
+
+  it('첫 조회 중에는 표시할 이전 핀이 없다', async () => {
+    const gate = createGate();
+    mockTileResponses(LEVEL, async () => {
+      await gate.wait;
+      return pinsResponse([pinIn(TILE_A, 1)]);
+    });
+    const { result } = renderMapPinsHook(viewportAround(center(TILE_A)));
+
+    expect(result.current.pins).toBeUndefined();
+    expect(result.current.isShowingPreviousRange).toBe(false);
+    await waitFor(() => expect(result.current.isFetching).toBe(true));
+
+    gate.open();
+    await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']));
+  });
+
+  it('새 타일을 기다리는 동안 직전 핀 중 그 타일 범위의 핀만 유지하고, 응답이 오면 교체한다', async () => {
+    // 레벨 5 타일 A 안의 두 핀 중, 줌인한 레벨 4 타일에는 하나만 들어간다.
+    const zoomedTile = getMapPinTilesForBounds(getMapPinTileBounds(TILE_A), 4)[0];
+    const insidePin = pinIn(zoomedTile, 1);
+    const outsidePin = pinIn(TILE_A, 2);
+    const gate = createGate();
+    mockTileResponses(LEVEL, () => pinsResponse([insidePin, outsidePin]));
+    const { result, rerender } = renderMapPinsHook(viewportAround(center(TILE_A)));
+
+    await waitFor(() =>
+      expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1', 'COMMUNITY-2']),
+    );
+    mockTileResponses(4, async () => {
+      await gate.wait;
+      return pinsResponse([insidePin, pinIn(zoomedTile, 3)]);
+    });
+    rerender({ viewport: viewportAround(center(zoomedTile), 4, 0.0001) });
+
+    await waitFor(() => expect(result.current.isFetching).toBe(true));
+    expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']);
+    expect(result.current.isShowingPreviousRange).toBe(true);
+
+    gate.open();
+    await waitFor(() =>
+      expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1', 'COMMUNITY-3']),
+    );
+    expect(result.current.isShowingPreviousRange).toBe(false);
+  });
+
+  it('타일 요청이 실패하면 그 타일 범위의 직전 핀을 유지하고 오류를 알린다', async () => {
+    mockTileResponses(LEVEL, (tileKey) =>
+      tileKey === getMapPinTileKey(TILE_B)
+        ? HttpResponse.json({ message: '서버 오류' }, { status: 500 })
+        : pinsResponse([pinIn(TILE_A, 1)]),
+    );
+    const { result, rerender } = renderMapPinsHook(viewportAround(center(TILE_A)));
+
+    await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']));
+    // 타일 A와 B에 걸친 화면으로 이동. B는 실패하지만 A의 핀은 그대로 보인다.
+    rerender({
+      viewport: viewportAround({ ...center(TILE_A), lng: getMapPinTileBounds(TILE_A).ne_lng }),
+    });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']);
+    expect(result.current.isShowingPreviousRange).toBe(true);
+  });
+
+  it('limit_exceeded 타일은 그 타일 범위의 직전 핀을 유지하고, 캐시로 재사용하지 않는다', async () => {
+    const requested = mockTileResponses(LEVEL, (tileKey) =>
+      tileKey === getMapPinTileKey(TILE_B)
+        ? limitExceededResponse()
+        : pinsResponse([pinIn(TILE_A, 1)]),
+    );
+    const { result, rerender } = renderMapPinsHook(viewportAround(center(TILE_A)));
+
+    await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']));
+    expect(result.current.isLimitExceeded).toBe(false);
+    rerender({ viewport: viewportAround(center(TILE_B)) });
+
+    await waitFor(() => expect(result.current.isLimitExceeded).toBe(true));
+    expect(result.current.limitExceededUpdatedAt).toBeGreaterThan(0);
+    expect(result.current.isShowingPreviousRange).toBe(true);
+
+    rerender({ viewport: viewportAround(center(TILE_A)) });
+    expect(result.current.isLimitExceeded).toBe(false);
+    expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']);
+    rerender({ viewport: viewportAround(center(TILE_B)) });
+
+    await waitFor(() =>
+      expect(requested.filter((key) => key === getMapPinTileKey(TILE_B))).toHaveLength(2),
+    );
+  });
+
+  it('첫 조회부터 limit_exceeded이면 표시할 핀 없이 초과 상태만 알린다', async () => {
+    mockTileResponses(LEVEL, () => limitExceededResponse());
+    const { result } = renderMapPinsHook(viewportAround(center(TILE_A)));
+
+    await waitFor(() => expect(result.current.isLimitExceeded).toBe(true));
+    expect(result.current.pins).toBeUndefined();
+    expect(result.current.isShowingPreviousRange).toBe(false);
+  });
+
+  it('캐시가 무효화되면 캐시된 핀을 보여 준 채 다시 요청해 교체한다', async () => {
+    let version = 1;
+    const requested = mockTileResponses(LEVEL, () => pinsResponse([pinIn(TILE_A, version)]));
+    const { result, queryClient } = renderMapPinsHook(viewportAround(center(TILE_A)));
+
+    await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']));
+    version = 2;
+    void queryClient.invalidateQueries({ queryKey: mapPinsQueries.all() });
+
+    expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']);
+    await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-2']));
+    expect(requested).toHaveLength(2);
+  });
+
+  it('카카오 레벨 11 이상에서는 요청하지 않고 직전 핀을 유지한다', async () => {
+    const requested = mockTileResponses(LEVEL, () => pinsResponse([pinIn(TILE_A, 1)]));
+    const { result, rerender } = renderMapPinsHook(viewportAround(center(TILE_A)));
+
+    await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']));
+    rerender({ viewport: viewportAround(center(TILE_A), 11, 0.5) });
+
+    expect(result.current.isZoomedOutTooFar).toBe(true);
+    expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']);
+    expect(result.current.isShowingPreviousRange).toBe(true);
+    expect(requested).toHaveLength(1);
+  });
+
+  it('현재 위치 갱신으로 범위가 비어 있는 동안에도 직전 핀을 유지한다', async () => {
+    mockTileResponses(LEVEL, () => pinsResponse([pinIn(TILE_A, 1)]));
+    const { result, rerender } = renderMapPinsHook(viewportAround(center(TILE_A)));
+
+    await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']));
+    rerender({ viewport: null });
+
+    expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']);
+    expect(result.current.isShowingPreviousRange).toBe(true);
+    expect(result.current.isZoomedOutTooFar).toBe(false);
+    expect(result.current.isFetching).toBe(false);
+  });
+});
