@@ -23,6 +23,7 @@ export type {
 export { getMapPins } from './api/get-map-pins';
 export { mapPinsQueries } from './api/map-pins.queries';
 export {
+  getMapPinChildTiles,
   getMapPinTileBounds,
   getMapPinTileKey,
   getMapPinTilesForBounds,

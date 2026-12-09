@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  getMapPinChildTiles,
   getMapPinTileBounds,
   getMapPinTileKey,
   getMapPinTilesForBounds,
@@ -114,5 +115,41 @@ describe('지도 핀 타일 범위', () => {
 
     expect(isInMapPinTileBounds(pin, left)).toBe(true);
     expect(isInMapPinTileBounds(pin, right)).toBe(true);
+  });
+});
+
+describe('하위 타일', () => {
+  const parent: MapPinTile = { z: 14, x: 3493, y: 1587 };
+
+  it('타일을 한 단계 아래 줌의 하위 타일 4개로 나눈다', () => {
+    expect(getMapPinChildTiles(parent).map(getMapPinTileKey)).toEqual([
+      '15/6986/3174',
+      '15/6987/3174',
+      '15/6986/3175',
+      '15/6987/3175',
+    ]);
+  });
+
+  it('하위 타일은 한 단계 아래 레벨의 타일과 같은 격자다', () => {
+    const child = getMapPinChildTiles(parent)[3];
+    const childBounds = getMapPinTileBounds(child);
+    const center = {
+      lat: (childBounds.sw_lat + childBounds.ne_lat) / 2,
+      lng: (childBounds.sw_lng + childBounds.ne_lng) / 2,
+    };
+
+    expect(getMapPinTilesForBounds(viewportAround(center, 0.0001, 0.0001), 5)).toEqual([child]);
+  });
+
+  it('범위를 주면 그 범위에 걸친 하위 타일만 반환한다', () => {
+    const northWestChild = getMapPinTileBounds({ z: 15, x: 6986, y: 3174 });
+    const inside = {
+      lat: (northWestChild.sw_lat + northWestChild.ne_lat) / 2,
+      lng: (northWestChild.sw_lng + northWestChild.ne_lng) / 2,
+    };
+
+    expect(
+      getMapPinChildTiles(parent, viewportAround(inside, 0.0001, 0.0001)).map(getMapPinTileKey),
+    ).toEqual(['15/6986/3174']);
   });
 });

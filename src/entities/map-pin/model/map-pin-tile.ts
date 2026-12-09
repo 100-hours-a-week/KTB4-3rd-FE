@@ -63,17 +63,7 @@ function tileYToLat(y: number, z: number) {
   return (Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / tileCount(z)))) * 180) / Math.PI;
 }
 
-/**
- * 남서·북동 모서리로 주어진 범위에 걸친 타일 목록.
- * 범위의 북동쪽 끝이 타일 경계와 정확히 겹치면 그 너머의 타일은 포함하지 않는다.
- */
-export function getMapPinTilesForBounds(bounds: MapPinTileBounds, level: number): MapPinTile[] {
-  const z = getMapPinTileZoom(level);
-
-  if (z === null) {
-    return [];
-  }
-
+function getTilesAtZoom(bounds: MapPinTileBounds, z: number): MapPinTile[] {
   const maxIndex = tileCount(z) - 1;
   const minX = clamp(Math.floor(lngToTileX(bounds.sw_lng, z)), 0, maxIndex);
   const maxX = clamp(Math.ceil(lngToTileX(bounds.ne_lng, z)) - 1, minX, maxIndex);
@@ -88,6 +78,34 @@ export function getMapPinTilesForBounds(bounds: MapPinTileBounds, level: number)
   }
 
   return tiles;
+}
+
+/**
+ * 남서·북동 모서리로 주어진 범위에 걸친 타일 목록.
+ * 범위의 북동쪽 끝이 타일 경계와 정확히 겹치면 그 너머의 타일은 포함하지 않는다.
+ */
+export function getMapPinTilesForBounds(bounds: MapPinTileBounds, level: number): MapPinTile[] {
+  const z = getMapPinTileZoom(level);
+
+  return z === null ? [] : getTilesAtZoom(bounds, z);
+}
+
+/**
+ * 타일을 한 단계 아래 줌의 하위 타일 4개로 나눈다 (설계문서 5.4).
+ * 범위를 주면 그 범위에 걸친 하위 타일만 반환한다.
+ */
+export function getMapPinChildTiles(tile: MapPinTile, bounds?: MapPinTileBounds): MapPinTile[] {
+  const children = [0, 1].flatMap((dy) =>
+    [0, 1].map((dx) => ({ z: tile.z + 1, x: tile.x * 2 + dx, y: tile.y * 2 + dy })),
+  );
+
+  if (!bounds) {
+    return children;
+  }
+
+  const visible = new Set(getTilesAtZoom(bounds, tile.z + 1).map(getMapPinTileKey));
+
+  return children.filter((child) => visible.has(getMapPinTileKey(child)));
 }
 
 /** 타일의 남서·북동 모서리. 핀 조회 API의 조회 범위로 그대로 사용한다. */

@@ -14,9 +14,9 @@ export const mapPinsQueries = {
   tile: (tile: MapPinTile) =>
     queryOptions({
       queryKey: [...mapPinsQueries.tiles(), tile.z, tile.x, tile.y] as const,
-      // limit_exceeded 응답은 핀 목록이 아니므로 캐시로 재사용하지 않는다.
-      staleTime: (query) =>
-        query.state.data?.data.limit_exceeded ? 0 : MAP_PIN_TILE_STALE_TIME_MS,
+      // limit_exceeded 응답도 "이 타일은 500개를 넘는다"는 결과로 캐시한다.
+      // 다시 방문했을 때 상위 타일을 또 요청하지 않고 바로 하위 타일 캐시를 쓰기 위해서다.
+      staleTime: MAP_PIN_TILE_STALE_TIME_MS,
       refetchOnWindowFocus: true,
       queryFn: () => getMapPins(getMapPinTileBounds(tile)),
     }),
