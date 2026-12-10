@@ -5,12 +5,14 @@ import { useMatchingMapState } from '@/_pages/matching/model/use-matching-map-st
 import { DEFAULT_MAP_CENTER, type MapRef, type MapViewport } from '@/shared/ui/map';
 
 const viewport: MapViewport = {
+  level: 5,
   northEast: { lat: 37.6, lng: 127.1 },
   northWest: { lat: 37.6, lng: 126.8 },
   southEast: { lat: 37.4, lng: 127.1 },
   southWest: { lat: 37.4, lng: 126.8 },
 };
 const nextViewport: MapViewport = {
+  level: 5,
   northEast: { lat: 37.7, lng: 127.2 },
   northWest: { lat: 37.7, lng: 126.9 },
   southEast: { lat: 37.5, lng: 127.2 },

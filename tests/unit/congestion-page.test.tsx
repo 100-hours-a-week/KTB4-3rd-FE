@@ -39,6 +39,7 @@ vi.mock('@/shared/ui/map', async () => {
 
       useEffect(() => {
         onViewportChange?.({
+          level: 5,
           northEast: { lat: 37.6, lng: 127.2 },
           northWest: { lat: 37.6, lng: 127 },
           southEast: { lat: 37.3, lng: 127.2 },
