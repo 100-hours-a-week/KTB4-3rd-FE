@@ -22,6 +22,7 @@ export type {
 } from './api/map-pins.types';
 export { getMapPins } from './api/get-map-pins';
 export { mapPinsQueries } from './api/map-pins.queries';
+export { invalidateMapPinTilesAt } from './model/invalidate-map-pin-tiles';
 export {
   getMapPinChildTiles,
   getMapPinTileBounds,
