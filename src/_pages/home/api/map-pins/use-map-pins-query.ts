@@ -1,10 +1,34 @@
-import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useQueries, useQueryClient } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
 
-import { mapPinsQueries, type MapPinsResponse } from '@/entities/map-pin';
+import {
+  getMapPinChildTiles,
+  getMapPinTileBounds,
+  getMapPinTileKey,
+  getMapPinTilesForBounds,
+  isInMapPinTileBounds,
+  mapPinsQueries,
+  type MapPinItem,
+  type MapPinsResponse,
+  type MapPinTile,
+  type MapPinTileBounds,
+} from '@/entities/map-pin';
 import type { MapViewport } from '@/shared/ui/map';
 
-function toMapPinsQuery(viewport: MapViewport) {
+type DisplayedPins = {
+  pins: MapPinItem[];
+  signature: string;
+  /** 한 번이라도 타일 응답을 받아 표시한 적이 있는지 */
+  loaded: boolean;
+};
+
+const EMPTY_DISPLAYED_PINS: DisplayedPins = { pins: [], signature: '', loaded: false };
+
+function getPinKey(pin: Pick<MapPinItem, 'type' | 'id'>) {
+  return `${pin.type}-${pin.id}`;
+}
+
+function toBounds(viewport: MapViewport): MapPinTileBounds {
   return {
     sw_lat: viewport.southWest.lat,
     sw_lng: viewport.southWest.lng,
@@ -13,35 +37,148 @@ function toMapPinsQuery(viewport: MapViewport) {
   };
 }
 
-/**
- * 지도 범위별 핀 조회.
- *
- * 범위(query key)가 바뀌면 TanStack Query는 새 key의 데이터가 생길 때까지 `data`를 비운다.
- * 이 훅은 "마지막으로 받은 응답"을 보관했다가, 현재 범위에 응답(캐시 포함)이 없는 동안에만 대신 반환한다.
- *
- * 표시 기준
- * - 현재 범위의 응답이 있으면(새 응답, 캐시, 재조회 실패 후 유지된 응답) 그것을 표시한다. 빈 응답이면 핀을 비운다.
- * - 현재 범위의 응답이 없으면(요청 중, 실패, 범위 미확정) 직전 범위의 응답을 표시하고
- *   `isShowingPreviousRange`를 true로 둔다.
- * - 이전 응답 자체가 없으면(첫 조회) `data`는 undefined다.
- * - `limit_exceeded` 응답은 핀이 없다는 뜻이 아니라 핀이 너무 많아 목록을 받지 못했다는 뜻이다.
- *   그래서 현재 범위 응답으로 보지 않고 직전 범위의 핀을 유지하며, `isLimitExceeded`를 true로 둔다.
- */
-export function useMapPinsQuery(viewport: MapViewport | null) {
-  const query = viewport ? toMapPinsQuery(viewport) : null;
-  const queryResult = useQuery(mapPinsQueries.list(query));
-  const [lastResponse, setLastResponse] = useState<MapPinsResponse | undefined>(undefined);
-  const isLimitExceeded = queryResult.data?.data.limit_exceeded === true;
-  const currentRangeResponse = isLimitExceeded ? undefined : queryResult.data;
-
-  if (currentRangeResponse !== undefined && currentRangeResponse !== lastResponse) {
-    setLastResponse(currentRangeResponse);
+/** 요청을 보내도 되는 타일과 그 하위 타일. */
+function getFetchTileKeys(viewport: MapViewport | null) {
+  if (!viewport) {
+    return new Set<string>();
   }
 
+  const bounds = toBounds(viewport);
+  const tiles = getMapPinTilesForBounds(bounds, viewport.level);
+  const childTiles = tiles.flatMap((tile) => getMapPinChildTiles(tile, bounds));
+
+  return new Set([...tiles, ...childTiles].map(getMapPinTileKey));
+}
+
+function getSignature(pins: Map<string, MapPinItem>) {
+  return [...pins.values()]
+    .map((pin) => `${getPinKey(pin)}@${pin.lat},${pin.lng}`)
+    .sort()
+    .join('|');
+}
+
+type TileQueryResult = {
+  data?: MapPinsResponse;
+  isError: boolean;
+  isFetching: boolean;
+  refetch: () => Promise<unknown>;
+};
+
+function isLimitExceededResult(result: TileQueryResult | undefined) {
+  return result?.data?.data.limit_exceeded === true;
+}
+
+/**
+ * 지도 범위의 핀을 타일 단위로 조회한다 (설계문서 5.1~5.4, 5.6).
+ *
+ * - 화면에 걸친 타일마다 따로 조회하고, 타일 좌표가 query key이므로 같은 타일은 캐시를 그대로 쓴다.
+ * - 이 타일의 캐시가 없으면 다른 줌 레벨의 캐시(위 레벨 타일, 또는 하위 타일 4개)로 바로 그린다.
+ * - 타일 경계 위의 핀은 두 타일에서 모두 올 수 있어 type과 id로 중복을 제거한다.
+ * - limit_exceeded 타일은 화면에 걸친 하위 타일(한 단계 아래 줌)로 나눠 다시 조회한다. 분할은 1단계까지만 한다.
+ *   하위 타일에서도 limit_exceeded면 그 영역만 확대 안내 대상(`limitExceededTileKeys`)이 된다.
+ * - 아직 응답이 없거나, 실패했거나, 분할 후에도 limit_exceeded인 영역은 직전에 표시하던 핀 중
+ *   그 영역 안의 핀을 계속 보여준다. limit_exceeded는 핀이 없다는 뜻이 아니라
+ *   너무 많아 목록을 받지 못했다는 뜻이기 때문이다.
+ * - 요청은 `fetchViewport`에 걸친 타일만 보낸다. 아직 디바운스 중인 범위의 타일은 캐시만 그린다 (5.5).
+ * - 카카오 레벨 11 이상에서는 조회하지 않고 직전 핀을 유지하며 `isZoomedOutTooFar`를 true로 둔다.
+ */
+export function useMapPinsQuery(
+  /** 핀을 그릴 범위 */
+  viewport: MapViewport | null,
+  /** 요청을 보낼 범위 */
+  fetchViewport: MapViewport | null = viewport,
+) {
+  const queryClient = useQueryClient();
+  const bounds = useMemo(() => (viewport ? toBounds(viewport) : null), [viewport]);
+  const tiles = useMemo(
+    () => (viewport && bounds ? getMapPinTilesForBounds(bounds, viewport.level) : []),
+    [bounds, viewport],
+  );
+  const fetchTileKeys = useMemo(() => getFetchTileKeys(fetchViewport), [fetchViewport]);
+  const toTileQuery = (tile: MapPinTile) => ({
+    ...mapPinsQueries.tile(tile, queryClient),
+    enabled: fetchTileKeys.has(getMapPinTileKey(tile)),
+  });
+  const tileResults: TileQueryResult[] = useQueries({
+    queries: tiles.map(toTileQuery),
+  });
+  const splitTiles = tiles.filter((_, index) => isLimitExceededResult(tileResults[index]));
+  const childTiles = bounds ? splitTiles.flatMap((tile) => getMapPinChildTiles(tile, bounds)) : [];
+  const childResults: TileQueryResult[] = useQueries({
+    queries: childTiles.map(toTileQuery),
+  });
+  const [displayed, setDisplayed] = useState<DisplayedPins>(EMPTY_DISPLAYED_PINS);
+  const isZoomedOutTooFar = viewport !== null && tiles.length === 0;
+
+  const merged = new Map<string, MapPinItem>();
+  const limitExceededTileKeys: string[] = [];
+  let hasPendingArea = false;
+  let hasResolvedTile = false;
+
+  const showPreviousPinsIn = (tile: MapPinTile) => {
+    hasPendingArea = true;
+    const tileBounds = getMapPinTileBounds(tile);
+    displayed.pins
+      .filter((pin) => isInMapPinTileBounds(pin, tileBounds))
+      .forEach((pin) => merged.set(getPinKey(pin), pin));
+  };
+
+  const mergeTile = (tile: MapPinTile, result: TileQueryResult | undefined) => {
+    const data = result?.data?.data;
+
+    if (!data || data.limit_exceeded) {
+      showPreviousPinsIn(tile);
+      return;
+    }
+
+    hasResolvedTile = true;
+    data.items.forEach((pin) => merged.set(getPinKey(pin), pin));
+  };
+
+  tiles.forEach((tile, index) => {
+    if (!isLimitExceededResult(tileResults[index])) {
+      mergeTile(tile, tileResults[index]);
+    }
+  });
+
+  childTiles.forEach((tile, index) => {
+    const result = childResults[index];
+
+    if (isLimitExceededResult(result)) {
+      limitExceededTileKeys.push(getMapPinTileKey(tile));
+    }
+
+    mergeTile(tile, result);
+  });
+
+  let pins = displayed.pins;
+
+  if (tiles.length > 0) {
+    const signature = getSignature(merged);
+    const loaded = displayed.loaded || hasResolvedTile;
+
+    if (signature !== displayed.signature || loaded !== displayed.loaded) {
+      pins = [...merged.values()];
+      setDisplayed({ pins, signature, loaded });
+    }
+  }
+
+  const results = [...tileResults, ...childResults];
+
   return {
-    ...queryResult,
-    data: currentRangeResponse ?? lastResponse,
-    isLimitExceeded,
-    isShowingPreviousRange: currentRangeResponse === undefined && lastResponse !== undefined,
+    /** 첫 응답 전에는 undefined */
+    pins: displayed.loaded || hasResolvedTile ? pins : undefined,
+    isError: results.some((result) => result.isError),
+    isFetching: results.some((result) => result.isFetching),
+    /** 하위 타일로 나눈 뒤에도 핀이 너무 많아 표시하지 못한 영역이 화면에 있는지 */
+    isLimitExceeded: limitExceededTileKeys.length > 0,
+    /** 확대 안내 대상 타일. 값이 바뀔 때(새 영역에 들어갈 때)마다 안내를 다시 띄우는 데 쓴다. */
+    limitExceededKey: limitExceededTileKeys.join(','),
+    // 범위가 없거나(현재 위치 갱신 중) 조회하지 않는 레벨이어도 직전 핀을 보여주는 중이다.
+    isShowingPreviousRange: displayed.loaded && (hasPendingArea || tiles.length === 0),
+    isZoomedOutTooFar,
+    /** 실패한 타일만 다시 요청한다. */
+    refetch: () =>
+      Promise.all(results.filter((result) => result.isError).map((result) => result.refetch())),
   };
 }

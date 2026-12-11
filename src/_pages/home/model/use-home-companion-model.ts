@@ -5,10 +5,10 @@ import { useCallback, useMemo } from 'react';
 
 import { toCompanionPostDetail } from '@/entities/post';
 import { useJoinCompanionWorkflow } from '@/features/join-companion';
-import { ApiError } from '@/shared/api/client';
 import { useCompanionPostDetailQuery } from '@/_pages/post-detail/api/companion-posts';
 
 import type { SelectedPost } from './home-types';
+import { isPostNotFoundError } from './is-post-not-found-error';
 
 type RequireAuth = (action: () => void) => void;
 
@@ -49,8 +49,7 @@ export function useHomeCompanionModel({ requireAuth, selectedPost }: UseHomeComp
     );
   }, [detailQuery.data, selectedPost]);
 
-  const detailIsNotFound =
-    detailQuery.error instanceof ApiError && detailQuery.error.status === 404;
+  const detailIsNotFound = isPostNotFoundError(detailQuery.error);
 
   const handleRetry = useCallback(() => {
     void refetch();

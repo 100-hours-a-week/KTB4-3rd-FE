@@ -1,10 +1,15 @@
 'use client';
 
+import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { Post } from '@/entities/post';
-import { getMapPinMarkerImage, type MapPinItem as MapPin } from '@/entities/map-pin';
+import {
+  getMapPinMarkerImage,
+  invalidateMapPinTilesAt,
+  type MapPinItem as MapPin,
+} from '@/entities/map-pin';
 import { useRequireAuth } from '@/features/login-required';
 import { useCurrentUserQuery } from '@/features/user-profile';
 import { useSnackbarStore } from '@/shared/model/stores/snackbar-store';
@@ -38,21 +43,25 @@ function getPositionedPost(post: Post, mapPins: readonly MapPin[]): SelectedPost
 
 export function useHomePageModel() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { requireAuth } = useRequireAuth();
   const [selectedPost, setSelectedPost] = useState<SelectedPost | null>(null);
   const [userLocation, setUserLocation] = useState<MapCoordinate | null>(null);
+  // 조회에 쓰는 범위. 서버를 보호하기 위해 디바운스를 거친 뒤 바뀐다.
   const [mapViewport, setMapViewport] = useState<MapViewport | null>(null);
+  // 화면에 그리는 범위. 이동이 끝나면 바로 바뀌어, 캐시된 핀을 디바운스 없이 보여준다.
+  const [displayViewport, setDisplayViewport] = useState<MapViewport | null>(null);
   const mapRef = useRef<MapRef>(null);
 
   const currentUserQuery = useCurrentUserQuery();
-  const mapPinsQuery = useMapPinsQuery(mapViewport);
+  const mapPinsQuery = useMapPinsQuery(displayViewport, mapViewport);
   const nearbyPostsQuery = useNearbyPostsQuery(userLocation, mapViewport);
   const companionModel = useHomeCompanionModel({ requireAuth, selectedPost });
   const communityModel = useHomeCommunityModel({ requireAuth, selectedPost });
   const { onClose: onCompanionClose, onRetry: onCompanionRetry } = companionModel;
   const { onClose: onCommunityClose, onRetry: onCommunityRetry } = communityModel;
 
-  const mapPins = useMemo(() => mapPinsQuery.data?.data.items ?? [], [mapPinsQuery.data]);
+  const mapPins = useMemo(() => mapPinsQuery.pins ?? [], [mapPinsQuery.pins]);
   const nearbyPosts = useMemo(
     () => nearbyPostsQuery.data?.pages.flatMap((page) => page.data.items) ?? [],
     [nearbyPostsQuery.data],
@@ -93,7 +102,8 @@ export function useHomePageModel() {
   const selectedDetailIsNotFound = selectedDetailState?.isNotFound ?? false;
 
   const mapPinsLimitExceeded = mapPinsQuery.isLimitExceeded;
-  const mapPinsUpdatedAt = mapPinsQuery.dataUpdatedAt;
+  const mapPinsLimitExceededKey = mapPinsQuery.limitExceededKey;
+  const mapPinsZoomedOutTooFar = mapPinsQuery.isZoomedOutTooFar;
 
   useEffect(() => {
     if (!mapPinsLimitExceeded) {
@@ -101,15 +111,24 @@ export function useHomePageModel() {
     }
 
     useSnackbarStore.getState().showSnackbar('핀이 너무 많아요. 지도를 확대해 주세요.', 'default');
-  }, [mapPinsLimitExceeded, mapPinsUpdatedAt]);
+  }, [mapPinsLimitExceeded, mapPinsLimitExceededKey]);
+
+  useEffect(() => {
+    if (!mapPinsZoomedOutTooFar) {
+      return;
+    }
+
+    useSnackbarStore.getState().showSnackbar('지도를 확대하면 핀을 볼 수 있어요.', 'default');
+  }, [mapPinsZoomedOutTooFar]);
 
   useEffect(() => {
     if (!selectedPost || !selectedDetailIsNotFound) {
       return;
     }
 
-    useSnackbarStore.getState().showSnackbar('존재하지 않는 게시글이에요.', 'critical');
-  }, [selectedDetailIsNotFound, selectedPost]);
+    // 캐시에만 남아 있는 핀이므로, 그 핀이 속한 타일을 다시 조회해 지도에서 사라지게 한다.
+    void invalidateMapPinTilesAt(queryClient, selectedPost.position);
+  }, [queryClient, selectedDetailIsNotFound, selectedPost]);
 
   const handleMarkerClick = useCallback(
     (marker: MapMarker) => {
@@ -145,11 +164,17 @@ export function useHomePageModel() {
 
   const handleMapViewportChange = useCallback((viewport: MapViewport) => {
     setMapViewport(viewport);
+    setDisplayViewport(viewport);
+  }, []);
+
+  const handleMapViewportSettle = useCallback((viewport: MapViewport) => {
+    setDisplayViewport(viewport);
   }, []);
 
   const handleUserLocationChange = useCallback((coordinate: MapCoordinate) => {
     setUserLocation(coordinate);
     setMapViewport(null);
+    setDisplayViewport(null);
   }, []);
 
   const handleCurrentLocation = useCallback(() => {
@@ -209,6 +234,7 @@ export function useHomePageModel() {
       onMarkerClick: handleMarkerClick,
       onUserLocationChange: handleUserLocationChange,
       onViewportChange: handleMapViewportChange,
+      onViewportSettle: handleMapViewportSettle,
     },
     mapRef,
     mapControls: {
@@ -246,6 +272,10 @@ export function useHomePageModel() {
       post: selectedPost,
       postDetail: selectedDetail,
       postNotFound: selectedDetailIsNotFound,
+    },
+    postNotFoundDialog: {
+      onOpenChange: handleDetailModalChange,
+      open: selectedPost !== null && selectedDetailIsNotFound,
     },
   };
 }
