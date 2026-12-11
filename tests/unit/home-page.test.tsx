@@ -33,6 +33,7 @@ const mapHarness = vi.hoisted(() => ({
   markerCounts: [] as number[],
   onUserLocationChange: null as ((coordinate: MapCoordinate) => void) | null,
   onViewportChange: null as ((viewport: MapViewport) => void) | null,
+  onViewportSettle: null as ((viewport: MapViewport) => void) | null,
 }));
 
 vi.mock('next/navigation', () => ({
@@ -46,6 +47,7 @@ type MockMapProps = {
   onMarkerClick?: (marker: MapMarker) => void;
   onUserLocationChange?: (coordinate: MapCoordinate) => void;
   onViewportChange?: (viewport: MapViewport) => void;
+  onViewportSettle?: (viewport: MapViewport) => void;
 };
 
 type MockMapRef = {
@@ -72,7 +74,17 @@ class MockIntersectionObserver {
 
 vi.mock('@/shared/ui/map', () => ({
   Map: forwardRef<MockMapRef, MockMapProps>(
-    ({ children, markers = [], onMarkerClick, onUserLocationChange, onViewportChange }, ref) => {
+    (
+      {
+        children,
+        markers = [],
+        onMarkerClick,
+        onUserLocationChange,
+        onViewportChange,
+        onViewportSettle,
+      },
+      ref,
+    ) => {
       useImperativeHandle(ref, () => mapControls, []);
       mapHarness.markerCounts.push(markers.length);
 
@@ -80,8 +92,9 @@ vi.mock('@/shared/ui/map', () => ({
         Object.assign(mapHarness, {
           onUserLocationChange: onUserLocationChange ?? null,
           onViewportChange: onViewportChange ?? null,
+          onViewportSettle: onViewportSettle ?? null,
         });
-      }, [onUserLocationChange, onViewportChange]);
+      }, [onUserLocationChange, onViewportChange, onViewportSettle]);
 
       useEffect(() => {
         onUserLocationChange?.({ lat: 37.3945, lng: 127.1112 });
@@ -127,6 +140,7 @@ afterEach(() => {
   mapHarness.markerCounts = [];
   mapHarness.onUserLocationChange = null;
   mapHarness.onViewportChange = null;
+  mapHarness.onViewportSettle = null;
   useAuthStore.getState().clearTokens();
   useSnackbarStore.getState().reset();
   vi.unstubAllGlobals();
@@ -336,6 +350,35 @@ describe('HomePage', () => {
     expect(screen.getByTestId('map-marker-COMMUNITY-1')).toBeInTheDocument();
     expect(screen.getByRole('main')).toHaveAttribute('data-map-pins-range', 'current');
     expect(mapHarness.markerCounts.slice(firstShownIndex)).not.toContain(0);
+  });
+
+  it('이동이 끝나면 캐시된 핀을 바로 그리고, 조회는 디바운스가 끝난 뒤에 한다', async () => {
+    const toViewport = (west: number): MapViewport => ({
+      level: 9,
+      northEast: { lat: 37.6, lng: west + 0.2 },
+      northWest: { lat: 37.6, lng: west },
+      southEast: { lat: 37.3, lng: west + 0.2 },
+      southWest: { lat: 37.3, lng: west },
+    });
+    const requestedUrls: string[] = [];
+
+    renderHomePage();
+    expect(await screen.findByTestId('map-marker-COMPANION-10')).toBeInTheDocument();
+    await screen.findByText('판교역 근처 카페 추천');
+    const countMarkers = () => screen.queryAllByTestId(/^map-marker-/).length;
+    const initialMarkerCount = countMarkers();
+    act(() => mapHarness.onViewportChange?.(toViewport(129)));
+    await waitFor(() => expect(countMarkers()).toBe(0));
+    server.events.on('request:start', ({ request }) => {
+      requestedUrls.push(request.url);
+    });
+
+    act(() => mapHarness.onViewportSettle?.(toViewport(127)));
+
+    expect(countMarkers()).toBe(initialMarkerCount);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(requestedUrls).toEqual([]);
+    server.events.removeAllListeners();
   });
 
   it('주변 게시글 API 응답을 바텀시트에 렌더링한다', async () => {

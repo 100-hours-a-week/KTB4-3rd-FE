@@ -47,11 +47,14 @@ export function useHomePageModel() {
   const { requireAuth } = useRequireAuth();
   const [selectedPost, setSelectedPost] = useState<SelectedPost | null>(null);
   const [userLocation, setUserLocation] = useState<MapCoordinate | null>(null);
+  // 조회에 쓰는 범위. 서버를 보호하기 위해 디바운스를 거친 뒤 바뀐다.
   const [mapViewport, setMapViewport] = useState<MapViewport | null>(null);
+  // 화면에 그리는 범위. 이동이 끝나면 바로 바뀌어, 캐시된 핀을 디바운스 없이 보여준다.
+  const [displayViewport, setDisplayViewport] = useState<MapViewport | null>(null);
   const mapRef = useRef<MapRef>(null);
 
   const currentUserQuery = useCurrentUserQuery();
-  const mapPinsQuery = useMapPinsQuery(mapViewport);
+  const mapPinsQuery = useMapPinsQuery(displayViewport, mapViewport);
   const nearbyPostsQuery = useNearbyPostsQuery(userLocation, mapViewport);
   const companionModel = useHomeCompanionModel({ requireAuth, selectedPost });
   const communityModel = useHomeCommunityModel({ requireAuth, selectedPost });
@@ -161,11 +164,17 @@ export function useHomePageModel() {
 
   const handleMapViewportChange = useCallback((viewport: MapViewport) => {
     setMapViewport(viewport);
+    setDisplayViewport(viewport);
+  }, []);
+
+  const handleMapViewportSettle = useCallback((viewport: MapViewport) => {
+    setDisplayViewport(viewport);
   }, []);
 
   const handleUserLocationChange = useCallback((coordinate: MapCoordinate) => {
     setUserLocation(coordinate);
     setMapViewport(null);
+    setDisplayViewport(null);
   }, []);
 
   const handleCurrentLocation = useCallback(() => {
@@ -225,6 +234,7 @@ export function useHomePageModel() {
       onMarkerClick: handleMarkerClick,
       onUserLocationChange: handleUserLocationChange,
       onViewportChange: handleMapViewportChange,
+      onViewportSettle: handleMapViewportSettle,
     },
     mapRef,
     mapControls: {

@@ -122,9 +122,11 @@ function renderMapPinsHook(initialViewport: MapViewport | null) {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
+  type HookProps = { viewport: MapViewport | null; fetchViewport?: MapViewport | null };
+  const initialProps: HookProps = { viewport: initialViewport };
   const rendered = renderHook(
-    ({ viewport }: { viewport: MapViewport | null }) => useMapPinsQuery(viewport),
-    { initialProps: { viewport: initialViewport }, wrapper },
+    ({ viewport, fetchViewport }: HookProps) => useMapPinsQuery(viewport, fetchViewport),
+    { initialProps, wrapper },
   );
 
   return { ...rendered, queryClient };
@@ -438,5 +440,66 @@ describe('useMapPinsQuery (타일 캐시)', () => {
     expect(result.current.isShowingPreviousRange).toBe(true);
     expect(result.current.isZoomedOutTooFar).toBe(false);
     expect(result.current.isFetching).toBe(false);
+  });
+
+  it('조회 범위가 바뀌기 전에는 캐시된 타일을 바로 그리고 요청하지 않는다', async () => {
+    const requested = mockTileResponses((tileKey) =>
+      pinsResponse(tileKey === getMapPinTileKey(TILE_A) ? [pinIn(TILE_A, 1)] : [pinIn(TILE_B, 2)]),
+    );
+    const viewA = viewportAround(center(TILE_A));
+    const viewB = viewportAround(center(TILE_B));
+    const { result, rerender, queryClient } = renderMapPinsHook(viewA);
+
+    await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']));
+    rerender({ viewport: viewB });
+    await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-2']));
+    await queryClient.invalidateQueries({ queryKey: mapPinsQueries.all(), refetchType: 'none' });
+    rerender({ viewport: viewA, fetchViewport: viewB });
+
+    // 오래된 캐시도 먼저 그리고, 다시 요청하는 것은 조회 범위가 바뀐 뒤다.
+    expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']);
+    expect(result.current.isFetching).toBe(false);
+    expect(requested).toHaveLength(2);
+
+    rerender({ viewport: viewA, fetchViewport: viewA });
+    await waitFor(() => expect(requested).toHaveLength(3));
+    expect(requested.at(-1)).toBe(getMapPinTileKey(TILE_A));
+  });
+
+  it('캐시가 없는 타일은 조회 범위가 바뀐 뒤에 요청한다', async () => {
+    const requested = mockTileResponses((tileKey) =>
+      pinsResponse(tileKey === getMapPinTileKey(TILE_A) ? [pinIn(TILE_A, 1)] : [pinIn(TILE_B, 2)]),
+    );
+    const viewA = viewportAround(center(TILE_A));
+    const viewB = viewportAround(center(TILE_B));
+    const { result, rerender } = renderMapPinsHook(viewA);
+
+    await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']));
+    rerender({ viewport: viewB, fetchViewport: viewA });
+    expect(result.current.isFetching).toBe(false);
+    expect(result.current.isShowingPreviousRange).toBe(true);
+
+    rerender({ viewport: viewB, fetchViewport: viewB });
+    await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-2']));
+    expect(requested).toEqual([getMapPinTileKey(TILE_A), getMapPinTileKey(TILE_B)]);
+  });
+
+  it('조회 범위가 바뀌기 전에는 캐시가 없는 하위 타일도 요청하지 않는다', async () => {
+    const requested = mockTileResponses((tileKey) =>
+      tileKey === getMapPinTileKey(TILE_A) ? limitExceededResponse() : pinsResponse([]),
+    );
+    const [northWest, northEast] = getMapPinChildTiles(TILE_A);
+    const viewNorthWest = viewportAround(center(northWest));
+    const viewNorthEast = viewportAround(center(northEast));
+    const { rerender } = renderMapPinsHook(viewNorthWest);
+    const initialTiles = [TILE_A, northWest].map(getMapPinTileKey);
+
+    await waitFor(() => expect(requested).toEqual(initialTiles));
+    rerender({ viewport: viewNorthEast, fetchViewport: viewNorthWest });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(requested).toEqual(initialTiles);
+
+    rerender({ viewport: viewNorthEast, fetchViewport: viewNorthEast });
+    await waitFor(() => expect(requested).toEqual([...initialTiles, getMapPinTileKey(northEast)]));
   });
 });
