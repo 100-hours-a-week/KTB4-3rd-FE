@@ -37,6 +37,19 @@ function toBounds(viewport: MapViewport): MapPinTileBounds {
   };
 }
 
+/** 요청을 보내도 되는 타일과 그 하위 타일. */
+function getFetchTileKeys(viewport: MapViewport | null) {
+  if (!viewport) {
+    return new Set<string>();
+  }
+
+  const bounds = toBounds(viewport);
+  const tiles = getMapPinTilesForBounds(bounds, viewport.level);
+  const childTiles = tiles.flatMap((tile) => getMapPinChildTiles(tile, bounds));
+
+  return new Set([...tiles, ...childTiles].map(getMapPinTileKey));
+}
+
 function getSignature(pins: Map<string, MapPinItem>) {
   return [...pins.values()]
     .map((pin) => `${getPinKey(pin)}@${pin.lat},${pin.lng}`)
@@ -66,22 +79,33 @@ function isLimitExceededResult(result: TileQueryResult | undefined) {
  * - 아직 응답이 없거나, 실패했거나, 분할 후에도 limit_exceeded인 영역은 직전에 표시하던 핀 중
  *   그 영역 안의 핀을 계속 보여준다. limit_exceeded는 핀이 없다는 뜻이 아니라
  *   너무 많아 목록을 받지 못했다는 뜻이기 때문이다.
+ * - 요청은 `fetchViewport`에 걸친 타일만 보낸다. 아직 디바운스 중인 범위의 타일은 캐시만 그린다 (5.5).
  * - 카카오 레벨 11 이상에서는 조회하지 않고 직전 핀을 유지하며 `isZoomedOutTooFar`를 true로 둔다.
  */
-export function useMapPinsQuery(viewport: MapViewport | null) {
+export function useMapPinsQuery(
+  /** 핀을 그릴 범위 */
+  viewport: MapViewport | null,
+  /** 요청을 보낼 범위 */
+  fetchViewport: MapViewport | null = viewport,
+) {
   const queryClient = useQueryClient();
   const bounds = useMemo(() => (viewport ? toBounds(viewport) : null), [viewport]);
   const tiles = useMemo(
     () => (viewport && bounds ? getMapPinTilesForBounds(bounds, viewport.level) : []),
     [bounds, viewport],
   );
+  const fetchTileKeys = useMemo(() => getFetchTileKeys(fetchViewport), [fetchViewport]);
+  const toTileQuery = (tile: MapPinTile) => ({
+    ...mapPinsQueries.tile(tile, queryClient),
+    enabled: fetchTileKeys.has(getMapPinTileKey(tile)),
+  });
   const tileResults: TileQueryResult[] = useQueries({
-    queries: tiles.map((tile) => mapPinsQueries.tile(tile, queryClient)),
+    queries: tiles.map(toTileQuery),
   });
   const splitTiles = tiles.filter((_, index) => isLimitExceededResult(tileResults[index]));
   const childTiles = bounds ? splitTiles.flatMap((tile) => getMapPinChildTiles(tile, bounds)) : [];
   const childResults: TileQueryResult[] = useQueries({
-    queries: childTiles.map((tile) => mapPinsQueries.tile(tile, queryClient)),
+    queries: childTiles.map(toTileQuery),
   });
   const [displayed, setDisplayed] = useState<DisplayedPins>(EMPTY_DISPLAYED_PINS);
   const isZoomedOutTooFar = viewport !== null && tiles.length === 0;

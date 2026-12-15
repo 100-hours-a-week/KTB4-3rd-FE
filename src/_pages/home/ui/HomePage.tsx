@@ -115,6 +115,7 @@ export function HomePage() {
             onMarkerClick={map.onMarkerClick}
             onUserLocationChange={map.onUserLocationChange}
             onViewportChange={map.onViewportChange}
+            onViewportSettle={map.onViewportSettle}
             locateOnMount
             ref={mapRef}
             showCurrentLocationButton={false}
