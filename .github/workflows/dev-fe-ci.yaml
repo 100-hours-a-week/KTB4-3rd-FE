@@ -150,8 +150,10 @@ jobs:
       - name: Type check
         run: pnpm typecheck
 
+      # 외부 서비스인 Chromatic의 장애나 토큰·사용량 문제로 CI가 실패하지 않게 한다.
       - name: Run Chromatic
         if: github.event_name == 'push'
+        continue-on-error: true
         run: pnpm run chromatic --exit-zero-on-changes
         env:
           CHROMATIC_PROJECT_TOKEN: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
