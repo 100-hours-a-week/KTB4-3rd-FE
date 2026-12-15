@@ -11,6 +11,7 @@ export type GaEventName =
   | 'logout'
   | 'home_item_click'
   | 'map_pin_click'
+  | 'map_pin_move'
   | 'community_post_view'
   | 'community_post_create'
   | 'community_comment_create'
