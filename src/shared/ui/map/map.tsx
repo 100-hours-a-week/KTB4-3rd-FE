@@ -427,7 +427,7 @@ function MapComponent(
       updateUserLocationPoint();
 
       const mapCenter = toMapCoordinate(map.getCenter());
-      const viewport = toMapViewport(map.getBounds());
+      const viewport = toMapViewport(map.getBounds(), map.getLevel());
 
       if (source === 'initial') {
         initialViewportEmittedRef.current = true;

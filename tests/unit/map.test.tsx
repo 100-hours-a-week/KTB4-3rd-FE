@@ -218,6 +218,7 @@ describe('Map', () => {
     expect(screen.getByRole('button', { name: '현재 위치로 이동' })).toBeInTheDocument();
     expect(onViewportChange).toHaveBeenCalledWith(
       {
+        level: 5,
         northEast: { lat: 37.6, lng: 127.1 },
         northWest: { lat: 37.6, lng: 126.8 },
         southEast: { lat: 37.4, lng: 127.1 },
@@ -767,6 +768,7 @@ describe('Map', () => {
 
       expect(onViewportChange.mock.results[0]?.value).toBe(37.6);
       expect(onViewportChange.mock.calls[0]?.[0]).toEqual({
+        level: 5,
         northEast: { lat: 37.6, lng: 127.1 },
         northWest: { lat: 37.6, lng: 126.8 },
         southEast: { lat: 37.4, lng: 127.1 },
@@ -855,6 +857,7 @@ describe('Map', () => {
       await advance(1);
       expect(onViewportChange).toHaveBeenCalledExactlyOnceWith(
         {
+          level: 5,
           northEast: { lat: 38, lng: 128 },
           northWest: { lat: 38, lng: 127 },
           southEast: { lat: 37, lng: 128 },
@@ -1009,6 +1012,7 @@ describe('Map', () => {
         await advance(300);
         expect(onViewportChange).toHaveBeenLastCalledWith(
           {
+            level: 5,
             northEast: { lat: 38, lng: 128 },
             northWest: { lat: 38, lng: 127 },
             southEast: { lat: 37, lng: 128 },

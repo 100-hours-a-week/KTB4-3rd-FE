@@ -52,7 +52,7 @@ export function useHomePageModel() {
   const { onClose: onCompanionClose, onRetry: onCompanionRetry } = companionModel;
   const { onClose: onCommunityClose, onRetry: onCommunityRetry } = communityModel;
 
-  const mapPins = useMemo(() => mapPinsQuery.data?.data.items ?? [], [mapPinsQuery.data]);
+  const mapPins = useMemo(() => mapPinsQuery.pins ?? [], [mapPinsQuery.pins]);
   const nearbyPosts = useMemo(
     () => nearbyPostsQuery.data?.pages.flatMap((page) => page.data.items) ?? [],
     [nearbyPostsQuery.data],
@@ -93,7 +93,8 @@ export function useHomePageModel() {
   const selectedDetailIsNotFound = selectedDetailState?.isNotFound ?? false;
 
   const mapPinsLimitExceeded = mapPinsQuery.isLimitExceeded;
-  const mapPinsUpdatedAt = mapPinsQuery.dataUpdatedAt;
+  const mapPinsLimitExceededKey = mapPinsQuery.limitExceededKey;
+  const mapPinsZoomedOutTooFar = mapPinsQuery.isZoomedOutTooFar;
 
   useEffect(() => {
     if (!mapPinsLimitExceeded) {
@@ -101,7 +102,15 @@ export function useHomePageModel() {
     }
 
     useSnackbarStore.getState().showSnackbar('핀이 너무 많아요. 지도를 확대해 주세요.', 'default');
-  }, [mapPinsLimitExceeded, mapPinsUpdatedAt]);
+  }, [mapPinsLimitExceeded, mapPinsLimitExceededKey]);
+
+  useEffect(() => {
+    if (!mapPinsZoomedOutTooFar) {
+      return;
+    }
+
+    useSnackbarStore.getState().showSnackbar('지도를 확대하면 핀을 볼 수 있어요.', 'default');
+  }, [mapPinsZoomedOutTooFar]);
 
   useEffect(() => {
     if (!selectedPost || !selectedDetailIsNotFound) {
