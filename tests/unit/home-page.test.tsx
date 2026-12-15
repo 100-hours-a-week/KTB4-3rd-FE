@@ -1,5 +1,5 @@
 import { http, HttpResponse } from 'msw';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
@@ -682,28 +682,111 @@ describe('HomePage', () => {
     expect(snackbar).toHaveClass('mx-6', 'mb-2', '!w-auto', '!max-w-none');
   });
 
-  it('존재하지 않는 게시글이면 바텀모달을 닫고 Snackbar를 표시한다', async () => {
-    const user = userEvent.setup();
+  it.each([
+    {
+      name: '없는 동행 글(404)',
+      type: 'COMPANION',
+      id: 10,
+      path: '*/companion-posts/10',
+      status: 404,
+    },
+    {
+      name: '취소된 동행 글(410)',
+      type: 'COMPANION',
+      id: 10,
+      path: '*/companion-posts/10',
+      status: 410,
+    },
+    {
+      name: '삭제된 커뮤니티 글(404)',
+      type: 'COMMUNITY',
+      id: 88,
+      path: '*/community-posts/88',
+      status: 404,
+    },
+  ])(
+    '$name 핀을 누르면 안내 Dialog를 띄우고 핀을 지도에서 지운다',
+    async ({ id, path, status, type }) => {
+      const user = userEvent.setup();
+      const markerId = `map-marker-${type}-${id}`;
+      const items = [
+        { type: 'COMPANION', id: 10, lat: 37.3948, lng: 127.1111 },
+        { type: 'COMMUNITY', id: 88, lat: 37.4, lng: 127.1 },
+      ];
+      let isDeleted = false;
 
+      server.use(
+        http.get('*/map-pins', () =>
+          HttpResponse.json({
+            message: '조회에 성공했습니다',
+            data: {
+              items: isDeleted ? items.filter((item) => item.id !== id) : items,
+              limit: 500,
+              limit_exceeded: false,
+            },
+          }),
+        ),
+        http.get(path, () =>
+          HttpResponse.json(
+            { message: '없는 게시글', error: { code: 'POST_NOT_FOUND', field: null } },
+            { status },
+          ),
+        ),
+      );
+
+      renderHomePage();
+      const marker = await screen.findByTestId(markerId);
+      isDeleted = true;
+      await user.click(marker);
+
+      const dialog = await screen.findByRole('dialog', { name: '존재하지 않는 게시글입니다' });
+      expect(screen.queryByRole('dialog', { name: '바텀모달' })).not.toBeInTheDocument();
+      await waitFor(() => expect(screen.queryByTestId(markerId)).not.toBeInTheDocument());
+      expect(
+        screen.getByTestId(
+          type === 'COMPANION' ? 'map-marker-COMMUNITY-88' : 'map-marker-COMPANION-10',
+        ),
+      ).toBeInTheDocument();
+
+      await user.click(within(dialog).getByRole('button', { name: '확인' }));
+
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('dialog', { name: '존재하지 않는 게시글입니다' }),
+        ).not.toBeInTheDocument(),
+      );
+    },
+  );
+
+  it('게시글 조회가 서버 오류면 안내 Dialog를 띄우지 않고 핀을 다시 조회하지 않는다', async () => {
+    const user = userEvent.setup();
+    let mapPinsRequestCount = 0;
+
+    server.events.on('request:start', ({ request }) => {
+      if (new URL(request.url).pathname.endsWith('/map-pins')) {
+        mapPinsRequestCount += 1;
+      }
+    });
     server.use(
       http.get('*/companion-posts/10', () =>
         HttpResponse.json(
-          {
-            message: '존재하지 않는 게시글입니다',
-            error: { code: 'POST_NOT_FOUND', field: null },
-          },
-          { status: 404 },
+          { message: '서버 오류', error: { code: 'INTERNAL_SERVER_ERROR', field: null } },
+          { status: 500 },
         ),
       ),
     );
 
     renderHomePage();
-    await user.click(await screen.findByRole('button', { name: /판교역 → 강남역/ }));
+    await user.click(await screen.findByTestId('map-marker-COMPANION-10'));
 
-    await waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: '바텀모달' })).not.toBeInTheDocument(),
-    );
-    expect(await screen.findByText('존재하지 않는 게시글이에요.')).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: '게시글을 불러올 수 없어요' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('dialog', { name: '존재하지 않는 게시글입니다' }),
+    ).not.toBeInTheDocument();
+    expect(mapPinsRequestCount).toBe(1);
+    server.events.removeAllListeners();
   });
 
   it('게시글 상세 조회 오류를 ResultSection으로 표시하고 다시 조회한다', async () => {
