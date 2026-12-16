@@ -170,6 +170,8 @@ export type MapProps = {
   onUserLocationChange?: (coordinate: MapCoordinate) => void;
   onUserLocationError?: (error: MapLocationError) => void;
   onViewportChange?: (viewport: MapViewport, source?: MapViewportChangeSource) => void;
+  /** 이동·줌이 끝난 직후, 디바운스를 기다리지 않고 호출한다. 이미 가진 데이터를 바로 그릴 때 쓴다. */
+  onViewportSettle?: (viewport: MapViewport, source: MapViewportChangeSource) => void;
   onCenterChange?: (center: MapCoordinate, source: MapViewportChangeSource) => void;
   selectionMode?: boolean;
   selectionMarker?: MapMarkerImage;
@@ -286,6 +288,7 @@ function MapComponent(
     onUserLocationChange,
     onUserLocationError,
     onViewportChange,
+    onViewportSettle,
     onCenterChange,
     selectionMode = false,
     selectionMarker,
@@ -361,6 +364,7 @@ function MapComponent(
   const onUserLocationChangeRef = useRef(onUserLocationChange);
   const onUserLocationErrorRef = useRef(onUserLocationError);
   const onViewportChangeRef = useRef(onViewportChange);
+  const onViewportSettleRef = useRef(onViewportSettle);
   const onCenterChangeRef = useRef(onCenterChange);
 
   useEffect(() => {
@@ -372,6 +376,7 @@ function MapComponent(
     onUserLocationChangeRef.current = onUserLocationChange;
     onUserLocationErrorRef.current = onUserLocationError;
     onViewportChangeRef.current = onViewportChange;
+    onViewportSettleRef.current = onViewportSettle;
     onCenterChangeRef.current = onCenterChange;
   }, [
     onLoadError,
@@ -382,6 +387,7 @@ function MapComponent(
     onUserLocationChange,
     onUserLocationError,
     onViewportChange,
+    onViewportSettle,
     onCenterChange,
   ]);
 
@@ -427,7 +433,7 @@ function MapComponent(
       updateUserLocationPoint();
 
       const mapCenter = toMapCoordinate(map.getCenter());
-      const viewport = toMapViewport(map.getBounds());
+      const viewport = toMapViewport(map.getBounds(), map.getLevel());
 
       if (source === 'initial') {
         initialViewportEmittedRef.current = true;
@@ -477,6 +483,19 @@ function MapComponent(
       }, viewportDebounceMs);
     },
     [emitMapState, viewportDebounceMs],
+  );
+
+  const settleMapMovement = useCallback(
+    (source: MapViewportChangeSource, eventSequence: number) => {
+      const map = mapRef.current;
+
+      if (map) {
+        onViewportSettleRef.current?.(toMapViewport(map.getBounds(), map.getLevel()), source);
+      }
+
+      scheduleMapState(source, eventSequence);
+    },
+    [scheduleMapState],
   );
 
   const runMapMovement = useCallback(
@@ -566,7 +585,7 @@ function MapComponent(
           }
 
           awaitingIdleSequenceRef.current = null;
-          scheduleMapState(viewportSourceRef.current, eventSequence);
+          settleMapMovement(viewportSourceRef.current, eventSequence);
         };
         dragStartHandler = () => {
           isDraggingRef.current = true;
@@ -584,7 +603,7 @@ function MapComponent(
             eventSequence === viewportEventSequenceRef.current &&
             viewportSourceRef.current === 'drag'
           ) {
-            scheduleMapState('drag', eventSequence);
+            settleMapMovement('drag', eventSequence);
           }
         };
         zoomStartHandler = () => {
@@ -697,7 +716,7 @@ function MapComponent(
     defaultLevel,
     emitInitialMapState,
     runMapMovement,
-    scheduleMapState,
+    settleMapMovement,
     updateUserLocationPoint,
   ]);
 

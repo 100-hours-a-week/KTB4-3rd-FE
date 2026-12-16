@@ -218,6 +218,7 @@ describe('Map', () => {
     expect(screen.getByRole('button', { name: '현재 위치로 이동' })).toBeInTheDocument();
     expect(onViewportChange).toHaveBeenCalledWith(
       {
+        level: 5,
         northEast: { lat: 37.6, lng: 127.1 },
         northWest: { lat: 37.6, lng: 126.8 },
         southEast: { lat: 37.4, lng: 127.1 },
@@ -767,6 +768,7 @@ describe('Map', () => {
 
       expect(onViewportChange.mock.results[0]?.value).toBe(37.6);
       expect(onViewportChange.mock.calls[0]?.[0]).toEqual({
+        level: 5,
         northEast: { lat: 37.6, lng: 127.1 },
         northWest: { lat: 37.6, lng: 126.8 },
         southEast: { lat: 37.4, lng: 127.1 },
@@ -802,6 +804,43 @@ describe('Map', () => {
         { lat: 37.5665, lng: 126.978 },
         'drag',
       );
+    });
+
+    it.each([
+      ['drag', ['dragstart'], 'dragend'],
+      ['zoom', ['zoom_start', 'zoom_changed'], 'idle'],
+    ] as const)(
+      'reports a settled %s viewport immediately and still debounces onViewportChange',
+      async (source, startEvents, endEvent) => {
+        const onViewportSettle =
+          vi.fn<(viewport: MapViewport, source: MapViewportChangeSource) => void>();
+        const { onViewportChange } = await readyMap({ onViewportSettle });
+        onViewportChange.mockClear();
+        onViewportSettle.mockClear();
+        emit(...startEvents);
+        expect(onViewportSettle).not.toHaveBeenCalled();
+        fakeMap.getBounds.mockReturnValue({
+          getNorthEast: () => new FakeLatLng(38, 128),
+          getSouthWest: () => new FakeLatLng(37, 127),
+        });
+        emit(endEvent);
+        expect(onViewportSettle).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ northEast: { lat: 38, lng: 128 } }),
+          source,
+        );
+        expect(onViewportChange).not.toHaveBeenCalled();
+        await advance(300);
+        expect(onViewportChange).toHaveBeenCalledExactlyOnceWith(expect.any(Object), source);
+        expect(onViewportSettle).toHaveBeenCalledOnce();
+      },
+    );
+
+    it('does not report a settled viewport for an idle that interrupts a newer drag', async () => {
+      const onViewportSettle = vi.fn<(viewport: MapViewport) => void>();
+      await readyMap({ onViewportSettle });
+      onViewportSettle.mockClear();
+      emit('zoom_start', 'zoom_changed', 'dragstart', 'idle');
+      expect(onViewportSettle).not.toHaveBeenCalled();
     });
 
     it('reports resized map bounds as programmatic without requiring an SDK idle event', async () => {
@@ -855,6 +894,7 @@ describe('Map', () => {
       await advance(1);
       expect(onViewportChange).toHaveBeenCalledExactlyOnceWith(
         {
+          level: 5,
           northEast: { lat: 38, lng: 128 },
           northWest: { lat: 38, lng: 127 },
           southEast: { lat: 37, lng: 128 },
@@ -1009,6 +1049,7 @@ describe('Map', () => {
         await advance(300);
         expect(onViewportChange).toHaveBeenLastCalledWith(
           {
+            level: 5,
             northEast: { lat: 38, lng: 128 },
             northWest: { lat: 38, lng: 127 },
             southEast: { lat: 37, lng: 128 },

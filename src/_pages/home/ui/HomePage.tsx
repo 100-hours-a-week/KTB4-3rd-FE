@@ -22,6 +22,7 @@ import { SnackbarViewport } from '@/shared/ui/snackbar-viewport';
 
 import { NearbyPostsSheet } from './NearbyPostsSheet';
 import { PostDetailModal } from './PostDetailModal';
+import { PostNotFoundDialog } from './PostNotFoundDialog';
 
 export function HomePage() {
   const router = useRouter();
@@ -39,6 +40,7 @@ export function HomePage() {
     mapRef,
     nearbyPosts,
     postDetailModal,
+    postNotFoundDialog,
   } = useHomePageModel();
 
   useEffect(
@@ -113,6 +115,7 @@ export function HomePage() {
             onMarkerClick={map.onMarkerClick}
             onUserLocationChange={map.onUserLocationChange}
             onViewportChange={map.onViewportChange}
+            onViewportSettle={map.onViewportSettle}
             locateOnMount
             ref={mapRef}
             showCurrentLocationButton={false}
@@ -148,6 +151,8 @@ export function HomePage() {
         <NearbyPostsSheet {...nearbyPosts} />
 
         <PostDetailModal {...postDetailModal} />
+
+        <PostNotFoundDialog {...postNotFoundDialog} />
 
         <BottomNav className="!fixed !right-auto !bottom-0 !left-1/2 !w-full !max-w-[393px] !-translate-x-1/2" />
       </div>
