@@ -27,6 +27,14 @@ function lookupCachedTile(queryClient: QueryClient, tile: MapPinTile) {
   return { data: state.data, updatedAt: state.dataUpdatedAt };
 }
 
+/** 요청 없이 이 타일을 그릴 수 있는 응답. 다른 줌 레벨의 캐시로 만든 응답도 포함한다. */
+export function getCachedMapPinTileResponse(queryClient: QueryClient, tile: MapPinTile) {
+  return (
+    queryClient.getQueryData<MapPinsResponse>(getMapPinTileQueryKey(tile)) ??
+    getMapPinTileCacheSeed(tile, (cachedTile) => lookupCachedTile(queryClient, cachedTile))?.data
+  );
+}
+
 export const mapPinsQueries = {
   all: () => ['map-pins'] as const,
   tiles: () => [...mapPinsQueries.all(), 'tile'] as const,

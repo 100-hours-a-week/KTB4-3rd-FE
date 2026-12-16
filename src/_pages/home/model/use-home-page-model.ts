@@ -14,11 +14,12 @@ import { useRequireAuth } from '@/features/login-required';
 import { useCurrentUserQuery } from '@/features/user-profile';
 import { useSnackbarStore } from '@/shared/model/stores/snackbar-store';
 import type { MapCoordinate } from '@/shared/types/common';
-import type { MapMarker, MapRef, MapViewport } from '@/shared/ui/map';
+import type { MapMarker, MapRef, MapViewport, MapViewportChangeSource } from '@/shared/ui/map';
 
 import { useMapPinsQuery } from '@/_pages/home/api/map-pins';
 import { useNearbyPostsQuery } from '@/_pages/home/api/nearby-posts';
 import type { SelectedPost } from '@/_pages/home/model/home-types';
+import { createMapPinMoveTracker } from '@/_pages/home/model/map-pin-move-tracker';
 import { useHomeCompanionModel } from '@/_pages/home/model/use-home-companion-model';
 import { useHomeCommunityModel } from '@/_pages/home/model/use-home-community-model';
 
@@ -52,6 +53,7 @@ export function useHomePageModel() {
   // 화면에 그리는 범위. 이동이 끝나면 바로 바뀌어, 캐시된 핀을 디바운스 없이 보여준다.
   const [displayViewport, setDisplayViewport] = useState<MapViewport | null>(null);
   const mapRef = useRef<MapRef>(null);
+  const [mapPinMoveTracker] = useState(() => createMapPinMoveTracker(queryClient));
 
   const currentUserQuery = useCurrentUserQuery();
   const mapPinsQuery = useMapPinsQuery(displayViewport, mapViewport);
@@ -162,14 +164,25 @@ export function useHomePageModel() {
     [mapPins],
   );
 
-  const handleMapViewportChange = useCallback((viewport: MapViewport) => {
-    setMapViewport(viewport);
-    setDisplayViewport(viewport);
-  }, []);
+  useEffect(() => () => mapPinMoveTracker.stop(), [mapPinMoveTracker]);
 
-  const handleMapViewportSettle = useCallback((viewport: MapViewport) => {
-    setDisplayViewport(viewport);
-  }, []);
+  const handleMapViewportChange = useCallback(
+    (viewport: MapViewport, source: MapViewportChangeSource = 'initial') => {
+      // 요청이 나가기 전의 캐시 상태를 봐야 하므로 범위를 바꾸기 전에 기록한다.
+      mapPinMoveTracker.onChange(viewport, source);
+      setMapViewport(viewport);
+      setDisplayViewport(viewport);
+    },
+    [mapPinMoveTracker],
+  );
+
+  const handleMapViewportSettle = useCallback(
+    (viewport: MapViewport) => {
+      mapPinMoveTracker.onSettle(viewport);
+      setDisplayViewport(viewport);
+    },
+    [mapPinMoveTracker],
+  );
 
   const handleUserLocationChange = useCallback((coordinate: MapCoordinate) => {
     setUserLocation(coordinate);
