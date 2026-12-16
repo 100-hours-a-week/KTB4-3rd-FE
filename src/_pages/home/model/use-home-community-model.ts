@@ -5,7 +5,6 @@ import { useCallback, useMemo } from 'react';
 
 import { toCommunityPostDetail } from '@/entities/post';
 import { useCommunityPostCommentWorkflow } from '@/features/post-comment';
-import { ApiError } from '@/shared/api/client';
 import {
   communityPostQueries,
   useCommunityPostCommentsQuery,
@@ -13,6 +12,7 @@ import {
 } from '@/_pages/post-detail/api/community-posts';
 
 import type { SelectedPost } from './home-types';
+import { isPostNotFoundError } from './is-post-not-found-error';
 
 type RequireAuth = (action: () => void) => void;
 
@@ -58,8 +58,7 @@ export function useHomeCommunityModel({ requireAuth, selectedPost }: UseHomeComm
     );
   }, [commentWorkflow.comments, detailQuery.data, selectedPost]);
 
-  const detailIsNotFound =
-    detailQuery.error instanceof ApiError && detailQuery.error.status === 404;
+  const detailIsNotFound = isPostNotFoundError(detailQuery.error);
 
   const handleRetry = useCallback(() => {
     void refetch();
