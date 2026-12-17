@@ -26,6 +26,7 @@ export { invalidateMapPinTilesAt } from './model/invalidate-map-pin-tiles';
 export {
   getMapPinChildTiles,
   getMapPinTileBounds,
+  getMapPinTileBoundsIntersection,
   getMapPinTileKey,
   getMapPinTilesForBounds,
   getMapPinTileZoom,
