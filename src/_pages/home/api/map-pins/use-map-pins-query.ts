@@ -9,6 +9,7 @@ import {
   getMapPinTilesForBounds,
   isInMapPinTileBounds,
   mapPinsQueries,
+  shouldSkipMapPinTileRequest,
   type MapPinItem,
   type MapPinsResponse,
   type MapPinTile,
@@ -51,6 +52,18 @@ function getFetchTileKeys(viewport: MapViewport | null) {
   return new Set([...tiles, ...childTiles].map(getMapPinTileKey));
 }
 
+function isSameViewport(a: MapViewport | null, b: MapViewport | null) {
+  return (
+    a !== null &&
+    b !== null &&
+    a.level === b.level &&
+    a.southWest.lat === b.southWest.lat &&
+    a.southWest.lng === b.southWest.lng &&
+    a.northEast.lat === b.northEast.lat &&
+    a.northEast.lng === b.northEast.lng
+  );
+}
+
 function getSignature(pins: Map<string, MapPinItem>) {
   return [...pins.values()]
     .map((pin) => `${getPinKey(pin)}@${pin.lat},${pin.lng}`)
@@ -76,7 +89,10 @@ function isLimitExceededResult(result: TileQueryResult | undefined) {
  * - 이 타일의 캐시가 없으면 다른 줌 레벨의 캐시(위 레벨 타일, 또는 하위 타일 4개)로 바로 그린다.
  * - 타일 경계 위의 핀은 두 타일에서 모두 올 수 있어 type과 id로 중복을 제거한다.
  * - limit_exceeded 타일은 화면에 걸친 하위 타일(한 단계 아래 줌)로 나눠 다시 조회한다. 분할은 1단계까지만 한다.
+ * - 하위 타일이나 이웃 타일이 최근(30초 안) limit_exceeded였던 타일은 빈 응답을 받을 가능성이 높아
+ *   요청하지 않고 바로 하위 타일로 나눠 조회한다 (`shouldSkipMapPinTileRequest`).
  * - 하위 타일에서도 limit_exceeded면, 그 하위 타일 중 요청 범위(`fetchViewport`)에 걸친 부분만 잘라 한 번 더 조회한다.
+ *   잘라 낸 범위 요청은 요청 범위가 그리는 범위와 같아진 뒤(디바운스가 끝난 뒤)에만 보낸다.
  *   화면 밖의 밀집 지점 때문에 화면 안의 핀까지 받지 못하는 경우를 막기 위해서다.
  *   잘라 낸 범위에서도 limit_exceeded면(화면 안에만 핀이 500개를 넘으면) 그 영역만 확대 안내 대상(`limitExceededTileKeys`)이 된다.
  * - 아직 응답이 없거나, 실패했거나, 분할 후에도 limit_exceeded인 영역은 직전에 표시하던 핀 중
@@ -98,17 +114,20 @@ export function useMapPinsQuery(
     [bounds, viewport],
   );
   const fetchTileKeys = useMemo(() => getFetchTileKeys(fetchViewport), [fetchViewport]);
-  const toTileQuery = (tile: MapPinTile) => ({
+  const toTileQuery = (tile: MapPinTile, skip = false) => ({
     ...mapPinsQueries.tile(tile, queryClient),
-    enabled: fetchTileKeys.has(getMapPinTileKey(tile)),
+    enabled: !skip && fetchTileKeys.has(getMapPinTileKey(tile)),
   });
+  const skippedTiles = tiles.map((tile) => shouldSkipMapPinTileRequest(queryClient, tile));
   const tileResults: TileQueryResult[] = useQueries({
-    queries: tiles.map(toTileQuery),
+    queries: tiles.map((tile, index) => toTileQuery(tile, skippedTiles[index])),
   });
-  const splitTiles = tiles.filter((_, index) => isLimitExceededResult(tileResults[index]));
+  const isSplitTile = (index: number) =>
+    skippedTiles[index] || isLimitExceededResult(tileResults[index]);
+  const splitTiles = tiles.filter((_, index) => isSplitTile(index));
   const childTiles = bounds ? splitTiles.flatMap((tile) => getMapPinChildTiles(tile, bounds)) : [];
   const childResults: TileQueryResult[] = useQueries({
-    queries: childTiles.map(toTileQuery),
+    queries: childTiles.map((tile) => toTileQuery(tile)),
   });
   const fetchBounds = useMemo(
     () => (fetchViewport ? toBounds(fetchViewport) : null),
@@ -123,10 +142,14 @@ export function useMapPinsQuery(
           return clipped ? [{ tile, bounds: clipped }] : [];
         })
     : [];
+  // 디바운스 중에는 요청 범위가 이전 화면이라, 그리는 범위의 하위 타일과 잘라 낸 범위가 어긋난다.
+  // 그래서 두 범위가 같아진 뒤에만 요청하고, 그 전에는 캐시된 응답만 쓴다.
+  const isFetchViewportCurrent = isSameViewport(viewport, fetchViewport);
   const clippedResults: TileQueryResult[] = useQueries({
-    queries: clippedTiles.map(({ tile, bounds: clipped }) =>
-      mapPinsQueries.tileInBounds(tile, clipped),
-    ),
+    queries: clippedTiles.map(({ tile, bounds: clipped }) => ({
+      ...mapPinsQueries.tileInBounds(tile, clipped),
+      enabled: isFetchViewportCurrent,
+    })),
   });
   const [displayed, setDisplayed] = useState<DisplayedPins>(EMPTY_DISPLAYED_PINS);
   const isZoomedOutTooFar = viewport !== null && tiles.length === 0;
@@ -157,7 +180,7 @@ export function useMapPinsQuery(
   };
 
   tiles.forEach((tile, index) => {
-    if (!isLimitExceededResult(tileResults[index])) {
+    if (!isSplitTile(index)) {
       mergeTile(tile, tileResults[index]);
     }
   });

@@ -1,6 +1,7 @@
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
 
 import {
+  getMapPinChildTiles,
   getMapPinTileBounds,
   type MapPinTile,
   type MapPinTileBounds,
@@ -36,6 +37,48 @@ export function getCachedMapPinTileResponse(queryClient: QueryClient, tile: MapP
   return (
     queryClient.getQueryData<MapPinsResponse>(getMapPinTileQueryKey(tile)) ??
     getMapPinTileCacheSeed(tile, (cachedTile) => lookupCachedTile(queryClient, cachedTile))?.data
+  );
+}
+
+/** 이 타일이 staleTime 안에 limit_exceeded로 응답했는지. 무효화된 캐시는 세지 않는다. */
+function isRecentlyLimitExceeded(queryClient: QueryClient, tile: MapPinTile) {
+  const state = queryClient.getQueryState<MapPinsResponse>(getMapPinTileQueryKey(tile));
+
+  return (
+    state?.data?.data.limit_exceeded === true &&
+    !state.isInvalidated &&
+    Date.now() - state.dataUpdatedAt < MAP_PIN_TILE_STALE_TIME_MS
+  );
+}
+
+function getNeighborTiles({ z, x, y }: MapPinTile): MapPinTile[] {
+  return [-1, 0, 1].flatMap((dy) =>
+    [-1, 0, 1].flatMap((dx) => (dx === 0 && dy === 0 ? [] : [{ z, x: x + dx, y: y + dy }])),
+  );
+}
+
+/**
+ * 이 타일을 요청하지 않고 바로 하위 타일로 나눠 요청할지 (설계문서 5.4 보완).
+ *
+ * 500개를 넘는 타일은 빈 응답만 받으므로, 넘칠 것이 거의 확실한 타일은 요청을 건너뛴다.
+ * - 하위 타일 중 하나가 최근 limit_exceeded면 이 타일도 반드시 500개를 넘는다.
+ * - 같은 줌의 이웃 타일이 최근 limit_exceeded면 밀집 지역일 가능성이 높다고 본다.
+ * 이 타일의 캐시가 staleTime 안이면 건너뛰지 않고 캐시를 그대로 쓴다.
+ * 판단은 staleTime(30초) 안의 응답만 근거로 한다.
+ */
+export function shouldSkipMapPinTileRequest(queryClient: QueryClient, tile: MapPinTile) {
+  const state = queryClient.getQueryState<MapPinsResponse>(getMapPinTileQueryKey(tile));
+
+  if (
+    state?.data &&
+    !state.isInvalidated &&
+    Date.now() - state.dataUpdatedAt < MAP_PIN_TILE_STALE_TIME_MS
+  ) {
+    return false;
+  }
+
+  return [...getMapPinChildTiles(tile), ...getNeighborTiles(tile)].some((other) =>
+    isRecentlyLimitExceeded(queryClient, other),
   );
 }
 

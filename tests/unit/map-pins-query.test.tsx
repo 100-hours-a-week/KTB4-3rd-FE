@@ -2,7 +2,7 @@ import { renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { type ReactNode } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { useMapPinsQuery } from '@/_pages/home/api/map-pins';
 import {
@@ -359,6 +359,79 @@ describe('useMapPinsQuery (타일 캐시)', () => {
     );
     expect(result.current.isLimitExceeded).toBe(false);
     expect(result.current.isShowingPreviousRange).toBe(false);
+  });
+
+  it('이웃 타일이 30초 안에 limit_exceeded였으면 큰 타일을 요청하지 않고 바로 하위 타일을 요청한다', async () => {
+    const requested = mockTileResponses((tileKey) =>
+      [TILE_A, TILE_B].map(getMapPinTileKey).includes(tileKey)
+        ? limitExceededResponse()
+        : pinsResponse([pinIn(TILE_B, 2)]),
+    );
+    const { result, rerender } = renderMapPinsHook(viewportAround(center(TILE_A)));
+
+    await waitFor(() => expect(requested).toContain(getMapPinTileKey(TILE_A)));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    rerender({ viewport: viewportAround(center(getMapPinChildTiles(TILE_B)[0])) });
+
+    await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-2']));
+    expect(requested).not.toContain(getMapPinTileKey(TILE_B));
+    expect(requested).toContain(getMapPinTileKey(getMapPinChildTiles(TILE_B)[0]));
+  });
+
+  it('이웃 타일의 limit_exceeded가 30초를 넘었으면 큰 타일을 다시 요청한다', async () => {
+    const requested = mockTileResponses((tileKey) =>
+      tileKey === getMapPinTileKey(TILE_A) ? limitExceededResponse() : pinsResponse([]),
+    );
+    const { result, rerender } = renderMapPinsHook(viewportAround(center(TILE_A)));
+
+    await waitFor(() => expect(requested).toContain(getMapPinTileKey(TILE_A)));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    const now = Date.now();
+    const dateNow = vi.spyOn(Date, 'now').mockReturnValue(now + 31_000);
+    rerender({ viewport: viewportAround(center(TILE_B)) });
+
+    await waitFor(() => expect(requested).toContain(getMapPinTileKey(TILE_B)));
+    dateNow.mockRestore();
+  });
+
+  it('하위 타일이 limit_exceeded면 줌아웃한 상위 타일은 요청하지 않는다', async () => {
+    const parent = getMapPinTilesForBounds(getMapPinTileBounds(TILE_A), 6)[0];
+    const requested = mockTileResponses((tileKey) =>
+      tileKey === getMapPinTileKey(TILE_A) ? limitExceededResponse() : pinsResponse([]),
+    );
+    const { result, rerender } = renderMapPinsHook(viewportAround(center(TILE_A)));
+
+    await waitFor(() => expect(requested).toContain(getMapPinTileKey(TILE_A)));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    rerender({ viewport: viewportAround(center(TILE_A), 6) });
+
+    await waitFor(() => expect(requested).toContain(CLIPPED));
+    expect(requested).not.toContain(getMapPinTileKey(parent));
+  });
+
+  it('요청 범위가 그리는 범위와 같아지기 전에는 화면 범위로 잘라 낸 요청을 보내지 않는다', async () => {
+    const parent = getMapPinTilesForBounds(getMapPinTileBounds(TILE_A), 6)[0];
+    // 레벨 5에서 TILE_A와 그 하위 타일이 모두 넘쳐, 레벨 5 화면 범위로 잘라 낸 요청까지 보낸 상태에서 시작한다.
+    const exceeded = [TILE_A, ...getMapPinChildTiles(TILE_A)].map(getMapPinTileKey);
+    const requested = mockTileResponses((tileKey) =>
+      exceeded.includes(tileKey) ? limitExceededResponse() : pinsResponse([]),
+    );
+    const level5 = viewportAround(center(TILE_A));
+    const level6 = viewportAround(center(TILE_A), 6);
+    const { result, rerender } = renderMapPinsHook(level5);
+
+    await waitFor(() => expect(requested).toContain(CLIPPED));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    const requestCount = requested.length;
+    rerender({ viewport: level6, fetchViewport: level5 });
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(requested).toHaveLength(requestCount);
+    expect(requested).not.toContain(getMapPinTileKey(parent));
+    rerender({ viewport: level6, fetchViewport: level6 });
+
+    await waitFor(() => expect(requested).toHaveLength(requestCount + 1));
+    expect(requested.at(-1)).toBe(CLIPPED);
   });
 
   it('분할한 영역으로 다시 돌아오면 상위·하위 타일 모두 요청 없이 캐시를 쓴다', async () => {

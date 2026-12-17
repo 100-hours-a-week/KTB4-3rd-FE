@@ -21,7 +21,11 @@ export type {
   MapPinsResponse,
 } from './api/map-pins.types';
 export { getMapPins } from './api/get-map-pins';
-export { getCachedMapPinTileResponse, mapPinsQueries } from './api/map-pins.queries';
+export {
+  getCachedMapPinTileResponse,
+  mapPinsQueries,
+  shouldSkipMapPinTileRequest,
+} from './api/map-pins.queries';
 export { invalidateMapPinTilesAt } from './model/invalidate-map-pin-tiles';
 export {
   getMapPinChildTiles,
