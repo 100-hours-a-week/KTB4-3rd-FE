@@ -5,6 +5,7 @@ import { createMapPinMoveTracker } from '@/_pages/home/model/map-pin-move-tracke
 import {
   getMapPinChildTiles,
   getMapPinTileBounds,
+  getMapPinTileBoundsIntersection,
   mapPinsQueries,
   type MapPinsResponse,
   type MapPinTile,
@@ -191,6 +192,47 @@ describe('createMapPinMoveTracker', () => {
     receive(tile, response(true));
     expect(mocks.sendAnalyticsEvent).not.toHaveBeenCalled();
     getMapPinChildTiles(tile).forEach((child) => receive(child));
+
+    expect(mocks.sendAnalyticsEvent).toHaveBeenCalledOnce();
+    expect(lastEvent()?.[1]).toMatchObject({ limit_exceeded: true, result: 'resolved' });
+  });
+
+  it('이웃 타일이 500개를 넘어 요청을 건너뛴 타일은 하위 타일 응답까지 기다린다', () => {
+    const { receive, start, tracker } = setup();
+    start();
+    const tile = tileAt(1);
+    receive(tileAt(2), response(true));
+    tracker.onChange(viewportIn(tile), 'drag');
+
+    expect(mocks.sendAnalyticsEvent).not.toHaveBeenCalled();
+    getMapPinChildTiles(tile).forEach((child) => receive(child));
+
+    expect(mocks.sendAnalyticsEvent).toHaveBeenCalledOnce();
+    expect(lastEvent()?.[1]).toMatchObject({ limit_exceeded: true, result: 'resolved' });
+  });
+
+  it('하위 타일도 500개를 넘으면 화면 범위로 잘라 낸 응답까지 기다린다', () => {
+    const { queryClient, receive, start, tracker } = setup();
+    start();
+    const tile = tileAt(1);
+    const viewport = viewportIn(tile);
+    const bounds = {
+      sw_lat: viewport.southWest.lat,
+      sw_lng: viewport.southWest.lng,
+      ne_lat: viewport.northEast.lat,
+      ne_lng: viewport.northEast.lng,
+    };
+    const children = getMapPinChildTiles(tile, bounds);
+    tracker.onChange(viewport, 'drag');
+
+    receive(tile, response(true));
+    children.forEach((child) => receive(child, response(true)));
+    expect(mocks.sendAnalyticsEvent).not.toHaveBeenCalled();
+    children.forEach((child) => {
+      const clipped = getMapPinTileBoundsIntersection(getMapPinTileBounds(child), bounds)!;
+      queryClient.setQueryData(mapPinsQueries.tileInBounds(child, clipped).queryKey, response());
+    });
+    vi.advanceTimersByTime(0);
 
     expect(mocks.sendAnalyticsEvent).toHaveBeenCalledOnce();
     expect(lastEvent()?.[1]).toMatchObject({ limit_exceeded: true, result: 'resolved' });

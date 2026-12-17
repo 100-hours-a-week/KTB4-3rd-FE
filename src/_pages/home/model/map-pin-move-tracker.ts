@@ -3,8 +3,11 @@ import type { QueryClient } from '@tanstack/react-query';
 import {
   getCachedMapPinTileResponse,
   getMapPinChildTiles,
+  getMapPinTileBounds,
+  getMapPinTileBoundsIntersection,
   getMapPinTileKey,
   mapPinsQueries,
+  shouldSkipMapPinTileRequest,
   type MapPinsResponse,
   type MapPinTile,
 } from '@/entities/map-pin';
@@ -49,8 +52,8 @@ export function createMapPinMoveTracker(queryClient: QueryClient) {
   let settled: { viewport: MapViewport; at: number } | null = null;
   let pendingMove: PendingMove | null = null;
 
-  const getState = (tile: MapPinTile) =>
-    queryClient.getQueryState<MapPinsResponse>(mapPinsQueries.tile(tile).queryKey);
+  const getState = (queryKey: readonly unknown[]) =>
+    queryClient.getQueryState<MapPinsResponse>(queryKey);
 
   const getCachedResponse = (tile: MapPinTile) => getCachedMapPinTileResponse(queryClient, tile);
 
@@ -60,18 +63,48 @@ export function createMapPinMoveTracker(queryClient: QueryClient) {
     return cachedAt !== undefined && now - cachedAt < SIMULATED_CACHE_TIME_MS;
   };
 
-  /** 핀을 그릴 응답을 받았거나 실패했는지. 500개를 넘으면 화면에 걸친 하위 타일까지 확인한다. */
+  /** 핀을 그릴 응답의 query key와 그 응답이 있는지. */
+  type ProgressTarget = { queryKey: readonly unknown[]; isReceived: boolean };
+
+  const toTileTarget = (tile: MapPinTile): ProgressTarget => ({
+    queryKey: mapPinsQueries.tile(tile).queryKey,
+    isReceived: getCachedResponse(tile) !== undefined,
+  });
+
+  /**
+   * 핀을 그릴 응답을 받았거나 실패했는지.
+   * 500개를 넘으면 화면에 걸친 하위 타일까지, 하위 타일도 넘치면 화면 범위로 잘라 낸 응답까지 확인한다.
+   */
   const getTileProgress = (tile: MapPinTile, viewport: MapViewport, requestedAt: number) => {
     const bounds = toMapPinTileBounds(viewport);
-    const isLimitExceeded = getCachedResponse(tile)?.data.limit_exceeded === true;
-    const targets = isLimitExceeded ? getMapPinChildTiles(tile, bounds) : [tile];
-    const missing = targets.filter((target) => !getCachedResponse(target));
+    // 요청을 건너뛰고 하위 타일로 나눈 타일도 500개를 넘는 타일로 본다.
+    const isLimitExceeded =
+      getCachedResponse(tile)?.data.limit_exceeded === true ||
+      shouldSkipMapPinTileRequest(queryClient, tile);
+    const targets: ProgressTarget[] = isLimitExceeded
+      ? getMapPinChildTiles(tile, bounds).flatMap((child) => {
+          if (getCachedResponse(child)?.data.limit_exceeded !== true) {
+            return [toTileTarget(child)];
+          }
+
+          const clipped = getMapPinTileBoundsIntersection(getMapPinTileBounds(child), bounds);
+
+          if (!clipped) {
+            return [];
+          }
+
+          const { queryKey } = mapPinsQueries.tileInBounds(child, clipped);
+
+          return [{ queryKey, isReceived: queryClient.getQueryData(queryKey) !== undefined }];
+        })
+      : [toTileTarget(tile)];
+    const missing = targets.filter((target) => !target.isReceived);
 
     return {
       isLimitExceeded,
       // 이번 이동 전에 실패한 기록은 세지 않는다.
       isFailed: missing.some((target) => {
-        const state = getState(target);
+        const state = getState(target.queryKey);
 
         return state?.status === 'error' && state.errorUpdatedAt >= requestedAt;
       }),
