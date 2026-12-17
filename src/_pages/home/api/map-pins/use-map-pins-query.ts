@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import {
   getMapPinChildTiles,
   getMapPinTileBounds,
+  getMapPinTileBoundsIntersection,
   getMapPinTileKey,
   getMapPinTilesForBounds,
   isInMapPinTileBounds,
@@ -75,7 +76,9 @@ function isLimitExceededResult(result: TileQueryResult | undefined) {
  * - 이 타일의 캐시가 없으면 다른 줌 레벨의 캐시(위 레벨 타일, 또는 하위 타일 4개)로 바로 그린다.
  * - 타일 경계 위의 핀은 두 타일에서 모두 올 수 있어 type과 id로 중복을 제거한다.
  * - limit_exceeded 타일은 화면에 걸친 하위 타일(한 단계 아래 줌)로 나눠 다시 조회한다. 분할은 1단계까지만 한다.
- *   하위 타일에서도 limit_exceeded면 그 영역만 확대 안내 대상(`limitExceededTileKeys`)이 된다.
+ * - 하위 타일에서도 limit_exceeded면, 그 하위 타일 중 요청 범위(`fetchViewport`)에 걸친 부분만 잘라 한 번 더 조회한다.
+ *   화면 밖의 밀집 지점 때문에 화면 안의 핀까지 받지 못하는 경우를 막기 위해서다.
+ *   잘라 낸 범위에서도 limit_exceeded면(화면 안에만 핀이 500개를 넘으면) 그 영역만 확대 안내 대상(`limitExceededTileKeys`)이 된다.
  * - 아직 응답이 없거나, 실패했거나, 분할 후에도 limit_exceeded인 영역은 직전에 표시하던 핀 중
  *   그 영역 안의 핀을 계속 보여준다. limit_exceeded는 핀이 없다는 뜻이 아니라
  *   너무 많아 목록을 받지 못했다는 뜻이기 때문이다.
@@ -106,6 +109,24 @@ export function useMapPinsQuery(
   const childTiles = bounds ? splitTiles.flatMap((tile) => getMapPinChildTiles(tile, bounds)) : [];
   const childResults: TileQueryResult[] = useQueries({
     queries: childTiles.map(toTileQuery),
+  });
+  const fetchBounds = useMemo(
+    () => (fetchViewport ? toBounds(fetchViewport) : null),
+    [fetchViewport],
+  );
+  const clippedTiles = fetchBounds
+    ? childTiles
+        .filter((_, index) => isLimitExceededResult(childResults[index]))
+        .flatMap((tile) => {
+          const clipped = getMapPinTileBoundsIntersection(getMapPinTileBounds(tile), fetchBounds);
+
+          return clipped ? [{ tile, bounds: clipped }] : [];
+        })
+    : [];
+  const clippedResults: TileQueryResult[] = useQueries({
+    queries: clippedTiles.map(({ tile, bounds: clipped }) =>
+      mapPinsQueries.tileInBounds(tile, clipped),
+    ),
   });
   const [displayed, setDisplayed] = useState<DisplayedPins>(EMPTY_DISPLAYED_PINS);
   const isZoomedOutTooFar = viewport !== null && tiles.length === 0;
@@ -144,11 +165,31 @@ export function useMapPinsQuery(
   childTiles.forEach((tile, index) => {
     const result = childResults[index];
 
-    if (isLimitExceededResult(result)) {
-      limitExceededTileKeys.push(getMapPinTileKey(tile));
+    if (!isLimitExceededResult(result)) {
+      mergeTile(tile, result);
+      return;
     }
 
-    mergeTile(tile, result);
+    const clippedIndex = clippedTiles.findIndex((clipped) => clipped.tile === tile);
+    const clipped = clippedResults[clippedIndex]?.data?.data;
+    const clippedBounds = clippedTiles[clippedIndex]?.bounds;
+
+    if (!clipped || !clippedBounds || clipped.limit_exceeded) {
+      if (clipped?.limit_exceeded) {
+        limitExceededTileKeys.push(getMapPinTileKey(tile));
+      }
+      showPreviousPinsIn(tile);
+      return;
+    }
+
+    // 잘라 낸 범위 밖(화면 밖)의 핀은 받지 않았으므로, 그 부분은 직전 핀을 그대로 둔다.
+    const tileBounds = getMapPinTileBounds(tile);
+    const previous = displayed.pins.filter(
+      (pin) => isInMapPinTileBounds(pin, tileBounds) && !isInMapPinTileBounds(pin, clippedBounds),
+    );
+    previous.forEach((pin) => merged.set(getPinKey(pin), pin));
+    hasResolvedTile = true;
+    clipped.items.forEach((pin) => merged.set(getPinKey(pin), pin));
   });
 
   let pins = displayed.pins;
@@ -163,14 +204,14 @@ export function useMapPinsQuery(
     }
   }
 
-  const results = [...tileResults, ...childResults];
+  const results = [...tileResults, ...childResults, ...clippedResults];
 
   return {
     /** 첫 응답 전에는 undefined */
     pins: displayed.loaded || hasResolvedTile ? pins : undefined,
     isError: results.some((result) => result.isError),
     isFetching: results.some((result) => result.isFetching),
-    /** 하위 타일로 나눈 뒤에도 핀이 너무 많아 표시하지 못한 영역이 화면에 있는지 */
+    /** 하위 타일로 나누고 화면 범위로 잘라도 핀이 너무 많아 표시하지 못한 영역이 화면에 있는지 */
     isLimitExceeded: limitExceededTileKeys.length > 0,
     /** 확대 안내 대상 타일. 값이 바뀔 때(새 영역에 들어갈 때)마다 안내를 다시 띄우는 데 쓴다. */
     limitExceededKey: limitExceededTileKeys.join(','),
