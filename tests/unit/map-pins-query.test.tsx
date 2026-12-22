@@ -24,6 +24,9 @@ const TILE_B: MapPinTile = { z: 15, x: 6987, y: 3174 };
 const TILE_C: MapPinTile = { z: 15, x: 6986, y: 3175 };
 const TILE_D: MapPinTile = { z: 15, x: 6987, y: 3175 };
 
+/** 화면 범위로 잘라 낸 보완 요청을 나타내는 키 */
+const CLIPPED = 'clipped';
+
 type TileHandler = (tileKey: string) => Response | Promise<Response>;
 
 function center(tile: MapPinTile) {
@@ -99,7 +102,12 @@ function mockTileResponses(handler: TileHandler) {
       // 1024px 타일의 경도 폭은 1440 / 2^z도이므로 요청 범위에서 줌을 구한다.
       const zoom = Math.round(Math.log2(1440 / (bounds.ne_lng - bounds.sw_lng)));
       const [tile] = getMapPinTilesForBounds(bounds, 20 - zoom);
-      const tileKey = getMapPinTileKey(tile);
+      const tileBounds = getMapPinTileBounds(tile);
+      const isTile = (['sw_lat', 'sw_lng', 'ne_lat', 'ne_lng'] as const).every(
+        (key) => Math.abs(tileBounds[key] - bounds[key]) < 1e-9,
+      );
+      // 타일 경계가 아닌 범위는 화면 범위로 잘라 낸 보완 요청이다.
+      const tileKey = isTile ? getMapPinTileKey(tile) : CLIPPED;
       requested.push(tileKey);
 
       return handler(tileKey);
@@ -295,14 +303,14 @@ describe('useMapPinsQuery (타일 캐시)', () => {
     expect(result.current.isShowingPreviousRange).toBe(false);
   });
 
-  it('하위 타일에서도 limit_exceeded면 그 영역만 직전 핀을 유지하고 확대 안내 대상으로 알린다', async () => {
+  it('화면 범위로 잘라도 limit_exceeded면 그 영역만 직전 핀을 유지하고 확대 안내 대상으로 알린다', async () => {
     const parent = getMapPinTilesForBounds(getMapPinTileBounds(TILE_A), 6)[0];
     let split = false;
     mockTileResponses((tileKey) => {
       if (!split) {
         return pinsResponse([pinIn(TILE_A, 1), pinIn(TILE_B, 2)]);
       }
-      if (tileKey === getMapPinTileKey(parent) || tileKey === getMapPinTileKey(TILE_A)) {
+      if ([getMapPinTileKey(parent), getMapPinTileKey(TILE_A), CLIPPED].includes(tileKey)) {
         return limitExceededResponse();
       }
       return pinsResponse([pinIn(TILE_B, 3)]);
@@ -324,6 +332,33 @@ describe('useMapPinsQuery (타일 캐시)', () => {
     );
     expect(result.current.limitExceededKey).toBe(getMapPinTileKey(TILE_A));
     expect(result.current.isShowingPreviousRange).toBe(true);
+  });
+
+  it('하위 타일에서도 limit_exceeded면 그 타일 중 화면에 걸친 부분만 잘라 다시 조회해 핀을 표시한다', async () => {
+    const parent = getMapPinTilesForBounds(getMapPinTileBounds(TILE_A), 6)[0];
+    const viewport = viewportAround(center(TILE_A), 6);
+    const exceeded = [getMapPinTileKey(parent), getMapPinTileKey(TILE_A)];
+    const clippedBounds: string[] = [];
+    const requested = mockTileResponses((tileKey) =>
+      exceeded.includes(tileKey) ? limitExceededResponse() : pinsResponse([pinIn(TILE_A, 1)]),
+    );
+    server.use(
+      http.get('*/map-pins', ({ request }) => {
+        clippedBounds.push(new URL(request.url).search);
+        return undefined;
+      }),
+    );
+    const { result } = renderMapPinsHook(viewport);
+
+    await waitFor(() => expect(pinKeys(result.current.pins)).toEqual(['COMMUNITY-1']));
+    expect(requested).toEqual([...exceeded, CLIPPED]);
+    const lastQuery = new URLSearchParams(clippedBounds.at(-1));
+    const expected = toBounds(viewport);
+    (['sw_lat', 'sw_lng', 'ne_lat', 'ne_lng'] as const).forEach((key) =>
+      expect(Number(lastQuery.get(key))).toBeCloseTo(expected[key], 9),
+    );
+    expect(result.current.isLimitExceeded).toBe(false);
+    expect(result.current.isShowingPreviousRange).toBe(false);
   });
 
   it('분할한 영역으로 다시 돌아오면 상위·하위 타일 모두 요청 없이 캐시를 쓴다', async () => {

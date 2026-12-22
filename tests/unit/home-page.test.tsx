@@ -19,7 +19,7 @@ import { MOCK_ACCESS_TOKEN } from '@/shared/api/mocks/mock-utils';
 import { server } from '@/shared/api/mocks/server';
 import { useSnackbarStore } from '@/shared/model/stores/snackbar-store';
 import type { MapCoordinate } from '@/shared/types/common';
-import type { MapMarker, MapViewport } from '@/shared/ui/map';
+import type { MapMarker, MapViewport, MapViewportChangeSource } from '@/shared/ui/map';
 
 const navigation = vi.hoisted(() => ({
   push: vi.fn<(path: string) => void>(),
@@ -32,9 +32,18 @@ const mapControls = vi.hoisted(() => ({
 const mapHarness = vi.hoisted(() => ({
   markerCounts: [] as number[],
   onUserLocationChange: null as ((coordinate: MapCoordinate) => void) | null,
-  onViewportChange: null as ((viewport: MapViewport) => void) | null,
+  onViewportChange: null as
+    | ((viewport: MapViewport, source?: MapViewportChangeSource) => void)
+    | null,
   onViewportSettle: null as ((viewport: MapViewport) => void) | null,
 }));
+
+const analytics = vi.hoisted(() => ({
+  sendAnalyticsEvent: vi.fn<(name: string, params?: Record<string, unknown>) => void>(),
+  sendClarityEvent: vi.fn<(name: string) => void>(),
+}));
+
+vi.mock('@/shared/analytics', () => analytics);
 
 vi.mock('next/navigation', () => ({
   usePathname: () => '/',
@@ -46,7 +55,7 @@ type MockMapProps = {
   markers?: readonly MapMarker[];
   onMarkerClick?: (marker: MapMarker) => void;
   onUserLocationChange?: (coordinate: MapCoordinate) => void;
-  onViewportChange?: (viewport: MapViewport) => void;
+  onViewportChange?: (viewport: MapViewport, source?: MapViewportChangeSource) => void;
   onViewportSettle?: (viewport: MapViewport) => void;
 };
 
@@ -137,6 +146,8 @@ afterEach(() => {
   MockIntersectionObserver.callbacks = [];
   navigation.push.mockReset();
   mapControls.requestCurrentLocation.mockReset();
+  analytics.sendAnalyticsEvent.mockReset();
+  analytics.sendClarityEvent.mockReset();
   mapHarness.markerCounts = [];
   mapHarness.onUserLocationChange = null;
   mapHarness.onViewportChange = null;
@@ -379,6 +390,29 @@ describe('HomePage', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(requestedUrls).toEqual([]);
     server.events.removeAllListeners();
+  });
+
+  it('처음 보는 타일로 이동하면 핀 응답을 받은 뒤 이동 지표를 한 번 기록한다', async () => {
+    renderHomePage();
+    expect(await screen.findByTestId('map-marker-COMPANION-10')).toBeInTheDocument();
+    const nextViewport: MapViewport = {
+      level: 9,
+      northEast: { lat: 37.6, lng: 129.2 },
+      northWest: { lat: 37.6, lng: 129 },
+      southEast: { lat: 37.3, lng: 129.2 },
+      southWest: { lat: 37.3, lng: 129 },
+    };
+
+    act(() => mapHarness.onViewportSettle?.(nextViewport));
+    act(() => mapHarness.onViewportChange?.(nextViewport, 'drag'));
+
+    await waitFor(() =>
+      expect(analytics.sendAnalyticsEvent).toHaveBeenCalledExactlyOnceWith(
+        'map_pin_move',
+        expect.objectContaining({ source: 'drag', result: 'resolved' }),
+      ),
+    );
+    expect(analytics.sendClarityEvent).toHaveBeenCalledExactlyOnceWith('map_pin_new_tile');
   });
 
   it('주변 게시글 API 응답을 바텀시트에 렌더링한다', async () => {

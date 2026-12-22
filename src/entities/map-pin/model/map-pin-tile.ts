@@ -118,6 +118,23 @@ export function getMapPinTileBounds({ z, x, y }: MapPinTile): MapPinTileBounds {
   };
 }
 
+/** 두 범위가 겹치는 부분. 겹치지 않으면 null. */
+export function getMapPinTileBoundsIntersection(
+  a: MapPinTileBounds,
+  b: MapPinTileBounds,
+): MapPinTileBounds | null {
+  const intersection = {
+    sw_lat: Math.max(a.sw_lat, b.sw_lat),
+    sw_lng: Math.max(a.sw_lng, b.sw_lng),
+    ne_lat: Math.min(a.ne_lat, b.ne_lat),
+    ne_lng: Math.min(a.ne_lng, b.ne_lng),
+  };
+
+  return intersection.sw_lat < intersection.ne_lat && intersection.sw_lng < intersection.ne_lng
+    ? intersection
+    : null;
+}
+
 export function getMapPinTileKey({ z, x, y }: MapPinTile) {
   return `${z}/${x}/${y}`;
 }

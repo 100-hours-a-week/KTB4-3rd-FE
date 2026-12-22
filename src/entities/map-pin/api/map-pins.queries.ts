@@ -1,6 +1,10 @@
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
 
-import { getMapPinTileBounds, type MapPinTile } from '@/entities/map-pin/model/map-pin-tile';
+import {
+  getMapPinTileBounds,
+  type MapPinTile,
+  type MapPinTileBounds,
+} from '@/entities/map-pin/model/map-pin-tile';
 import {
   getMapPinTileCacheSeed,
   type CachedMapPinTile,
@@ -25,6 +29,14 @@ function lookupCachedTile(queryClient: QueryClient, tile: MapPinTile) {
   }
 
   return { data: state.data, updatedAt: state.dataUpdatedAt };
+}
+
+/** 요청 없이 이 타일을 그릴 수 있는 응답. 다른 줌 레벨의 캐시로 만든 응답도 포함한다. */
+export function getCachedMapPinTileResponse(queryClient: QueryClient, tile: MapPinTile) {
+  return (
+    queryClient.getQueryData<MapPinsResponse>(getMapPinTileQueryKey(tile)) ??
+    getMapPinTileCacheSeed(tile, (cachedTile) => lookupCachedTile(queryClient, cachedTile))?.data
+  );
 }
 
 export const mapPinsQueries = {
@@ -63,4 +75,25 @@ export const mapPinsQueries = {
       initialDataUpdatedAt: () => getSeed()?.updatedAt,
     });
   },
+  /**
+   * 하위 타일로 나눠도 500개를 넘을 때, 그 타일 중 화면에 걸친 부분만 조회한다 (설계문서 5.4 보완).
+   *
+   * 화면 밖의 밀집 지점 때문에 화면 안의 핀까지 받지 못하는 경우를 막기 위한 보완 요청이다.
+   * 범위가 화면에 따라 달라 다른 화면에서 재사용되지는 않는다.
+   * 타일 키 아래에 두어, 좌표로 타일 캐시를 무효화할 때 함께 무효화된다.
+   */
+  tileInBounds: (tile: MapPinTile, bounds: MapPinTileBounds) =>
+    queryOptions({
+      queryKey: [
+        ...getMapPinTileQueryKey(tile),
+        'bounds',
+        bounds.sw_lat,
+        bounds.sw_lng,
+        bounds.ne_lat,
+        bounds.ne_lng,
+      ] as const,
+      staleTime: MAP_PIN_TILE_STALE_TIME_MS,
+      refetchOnWindowFocus: true,
+      queryFn: () => getMapPins(bounds),
+    }),
 };
