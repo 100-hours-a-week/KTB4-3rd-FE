@@ -15,11 +15,12 @@ export function toMapCoordinate(position: KakaoLatLng): MapCoordinate {
   };
 }
 
-export function toMapViewport(bounds: KakaoLatLngBounds): MapViewport {
+export function toMapViewport(bounds: KakaoLatLngBounds, level: number): MapViewport {
   const southWest = toMapCoordinate(bounds.getSouthWest());
   const northEast = toMapCoordinate(bounds.getNorthEast());
 
   return {
+    level,
     northEast,
     northWest: { lat: northEast.lat, lng: southWest.lng },
     southEast: { lat: southWest.lat, lng: northEast.lng },
