@@ -18,9 +18,12 @@ export type MapMarker = {
   isSelected?: boolean;
   position: MapCoordinate;
   title?: string;
+  zIndex?: number;
 };
 
 export type MapViewport = {
+  /** 카카오 지도 레벨. 숫자가 클수록 넓은 범위를 보여준다. */
+  level: number;
   northEast: MapCoordinate;
   northWest: MapCoordinate;
   southEast: MapCoordinate;
