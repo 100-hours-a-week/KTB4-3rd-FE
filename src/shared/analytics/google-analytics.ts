@@ -1,6 +1,6 @@
 'use client';
 
-import { sendGAEvent } from '@next/third-parties/google';
+type AnalyticsWindow = Window & { dataLayer?: unknown[] };
 
 export type AnalyticsParams = Record<string, boolean | number | string>;
 
@@ -11,6 +11,7 @@ export type GaEventName =
   | 'logout'
   | 'home_item_click'
   | 'map_pin_click'
+  | 'map_pin_move'
   | 'community_post_view'
   | 'community_post_create'
   | 'community_comment_create'
@@ -40,9 +41,11 @@ export type GaEventName =
   | 'congestion_spot_click';
 
 export function sendAnalyticsEvent(name: GaEventName, params?: AnalyticsParams): void {
-  if (!process.env.NEXT_PUBLIC_GA_ID) {
+  if (!process.env.NEXT_PUBLIC_GA_ID || typeof window === 'undefined') {
     return;
   }
 
-  sendGAEvent('event', name, params ?? {});
+  const analyticsWindow = window as AnalyticsWindow;
+  analyticsWindow.dataLayer ??= [];
+  analyticsWindow.dataLayer.push(['event', name, params ?? {}]);
 }
