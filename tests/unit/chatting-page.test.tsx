@@ -34,6 +34,9 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: navigation.push }),
 }));
 
+const MOCK_VIEWPORT_HEIGHT = 800;
+const MOCK_MESSAGE_HEIGHT = 80;
+
 class MockIntersectionObserver {
   private static observers = new Set<MockIntersectionObserver>();
 
@@ -71,11 +74,15 @@ afterEach(() => {
   Reflect.deleteProperty(URL, 'createObjectURL');
   Reflect.deleteProperty(URL, 'revokeObjectURL');
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 beforeEach(() => {
   useAuthStore.getState().setAccessToken('mock-access-token');
   vi.stubGlobal('IntersectionObserver', MockIntersectionObserver);
+  // jsdom에는 레이아웃이 없으므로 가상 리스트가 렌더링 범위를 계산할 높이를 제공한다.
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(MOCK_VIEWPORT_HEIGHT);
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(MOCK_MESSAGE_HEIGHT);
 });
 
 function renderChattingPage(roomId = '501') {
@@ -586,7 +593,7 @@ describe('ChattingPage', () => {
 
     Object.defineProperty(messageList, 'scrollHeight', {
       configurable: true,
-      value: 640,
+      value: MOCK_VIEWPORT_HEIGHT + 640,
     });
     Object.defineProperty(messageList, 'scrollTo', {
       configurable: true,
@@ -609,6 +616,44 @@ describe('ChattingPage', () => {
     );
 
     expect(scrollTo).toHaveBeenCalledWith({ behavior: 'smooth', top: 640 });
+  });
+
+  it('메시지가 많으면 화면 주변 메시지만 렌더링하고 사진 요청 메시지는 유지한다', () => {
+    const connection = {
+      error: null,
+      sendMessage: vi.fn<(content: string) => boolean>(() => true),
+      status: 'open',
+    } satisfies ChatRoomWebSocketConnectionValue;
+    const messages = Array.from({ length: 500 }, (_, index) => ({
+      id: String(index + 1),
+      kind: 'bubble' as const,
+      content: `메시지 ${index + 1}`,
+      variant: 'other' as const,
+    }));
+
+    const { container } = render(
+      <ChatRoomContent
+        connection={connection}
+        liveMessages={[]}
+        room={{
+          ...generalChatRoom,
+          messages: [
+            ...messages,
+            {
+              id: '501',
+              kind: 'notice',
+              content: '택시 미터기 사진을 보내주세요',
+              systemType: 'SYSTEM_METER_REQUESTED',
+            },
+          ],
+        }}
+      />,
+    );
+
+    expect(screen.getByText('메시지 1')).toBeInTheDocument();
+    expect(screen.queryByText('메시지 300')).not.toBeInTheDocument();
+    expect(screen.getByText('택시 미터기 사진을 보내주세요')).toBeInTheDocument();
+    expect(container.querySelectorAll('[data-message-id]').length).toBeLessThan(50);
   });
 
   it('메시지 목록 상단 sentinel에 도달하면 이전 메시지를 조회한다', async () => {
